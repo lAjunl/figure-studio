@@ -30,6 +30,7 @@
 - `.figureproj` 工程保存与 `_assets` 图片归档。
 - 使用帮助（F1）与关于窗口，包含作者、GitHub 主页、项目仓库、版本更新和问题反馈链接。
 - 单文件、无控制台 Windows exe，带应用图标和版本信息。
+- GitHub Actions 工作流：手动触发或推送 tag 时运行测试、打包 exe 并创建 Release。
 
 ### 已知限制
 

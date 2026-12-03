@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/lAjunl/figure-studio/releases/latest"><img src="https://img.shields.io/github/v/release/lAjunl/figure-studio?display_name=release&style=flat-square&color=0071E3" alt="Latest release"></a>
+  <a href="https://github.com/lAjunl/figure-studio/actions/workflows/build-windows.yml"><img src="https://github.com/lAjunl/figure-studio/actions/workflows/build-windows.yml/badge.svg" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/lAjunl/figure-studio?style=flat-square" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0071E3?style=flat-square&logo=windows" alt="Windows 10/11">
