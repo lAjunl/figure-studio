@@ -34,6 +34,7 @@ Figure Studio 是一个面向科研论文的 Windows 桌面组图工具。导入
 - 支持 Windows 10 / 11（64 位）。
 - 首次启动会解压到临时目录，比源码运行慢几秒。
 - 程序未做代码签名，SmartScreen 可能提示“未知发布者”。确认文件来自本项目 Releases 后，选择“更多信息 → 仍要运行”。
+- Release 同时提供 `FigureStudio.exe.sha256`，可用 `certutil -hashfile FigureStudio.exe SHA256` 校验。
 
 ## 快速开始
 

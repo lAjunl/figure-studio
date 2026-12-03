@@ -33,6 +33,7 @@ Get the latest `FigureStudio.exe` from [Releases](https://github.com/lAjunl/figu
 - Windows 10 / 11, 64-bit.
 - The executable unpacks to a temporary directory on first launch.
 - The build is unsigned, so SmartScreen may show “Unknown publisher”. Verify that the file comes from this repository's Releases page before running it.
+- Each release also includes `FigureStudio.exe.sha256` for integrity checking.
 
 ## Quick start
 
