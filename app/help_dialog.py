@@ -398,11 +398,11 @@ class HelpDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"使用帮助 — {APP_NAME}")
         self.setWindowIcon(theme.app_icon())
-        self.resize(1080, 820)
-        self.setMinimumSize(900, 640)
+        self.resize(1080, 840)
+        self.setMinimumSize(900, 660)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
+        root.setContentsMargins(18, 16, 18, 20)
         root.setSpacing(12)
 
         header = QHBoxLayout()
