@@ -1,0 +1,54 @@
+name: Build Windows executable
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Compile check
+        run: python -m compileall -q app tests main.py
+
+      - name: Run tests
+        run: python tests/run_all.py
+
+      - name: Build executable
+        run: python -m PyInstaller --noconfirm --clean FigureStudio.spec
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FigureStudio-windows-x64
+          path: dist/FigureStudio.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Figure Studio ${{ github.ref_name }}
+          files: dist/FigureStudio.exe
+          generate_release_notes: true
