@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用手册
+    url: https://github.com/lAjunl/figure-studio/blob/main/docs/USER_GUIDE.md
+    about: 导入、排版、箭头、图形形状、图注和导出的完整说明
+  - name: 下载最新版本
+    url: https://github.com/lAjunl/figure-studio/releases/latest
+    about: 获取最新 exe 和更新日志
+  - name: 安全问题
+    url: https://github.com/lAjunl/figure-studio/security/advisories
+    about: 请勿在公开 Issue 中披露安全漏洞

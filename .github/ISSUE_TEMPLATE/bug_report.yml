@@ -1,0 +1,78 @@
+name: Bug 报告
+description: 报告可复现的崩溃、排版错误、导出异常或界面问题
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先搜索现有 Issue，并确认使用的是最新版本。
+        **请勿上传未发表的论文图片、个人数据或敏感材料。** 可以用合成图片或脱敏工程复现。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么？你期望发生什么？
+      placeholder: 简要说明问题，不要只写“不能用”。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出最小复现步骤。
+      placeholder: |
+        1. 导入 3 张图片
+        2. 点击“自动组图”
+        3. 切换到“手动”
+        4. ……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      placeholder: 你原本期望看到什么？
+    validations:
+      required: true
+
+  - type: dropdown
+    id: version
+    attributes:
+      label: 使用的版本
+      options:
+        - 最新 Release 的 exe
+        - 从源码运行（main 分支）
+        - 其他版本（请在补充信息中说明）
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 系统环境
+      description: Windows 版本、屏幕缩放比例；源码运行请附 Python / PySide6 版本。
+      placeholder: Windows 11 23H2，125% 缩放；Python 3.13，PySide6 6.12
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图、日志或工程
+      description: 可拖入截图；如需提供工程，请先确认不包含未发表图片或敏感数据。
+      placeholder: 截图、报错信息、导出的 PDF 等。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 Issue，确认不是重复问题。
+          required: true
+        - label: 我上传的材料不包含未发表论文图片、个人数据或敏感信息。
+          required: true

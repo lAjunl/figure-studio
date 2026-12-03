@@ -1,0 +1,160 @@
+<p align="center">
+  <img src="assets/figure_studio_icon.png" width="96" alt="Figure Studio icon">
+</p>
+
+<h1 align="center">Figure Studio</h1>
+
+<p align="center">
+  Turn a folder of research images into a submission-ready multi-panel figure.
+</p>
+
+<p align="center">
+  <a href="https://github.com/lAjunl/figure-studio/releases/latest"><img src="https://img.shields.io/github/v/release/lAjunl/figure-studio?display_name=release&style=flat-square&color=0071E3" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/lAjunl/figure-studio?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0071E3?style=flat-square&logo=windows" alt="Windows 10/11">
+</p>
+
+<p align="center">
+  <a href="README.md">中文 README</a> ·
+  <a href="https://github.com/lAjunl/figure-studio/releases/latest">Download</a> ·
+  <a href="docs/USER_GUIDE.md">User guide (Chinese)</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+![Figure Studio main window](docs/images/main-window.png)
+
+Figure Studio is a Windows desktop tool for composing scientific multi-panel figures. It imports images, lays them out in equal-height rows based on aspect ratio, adds `(a)(b)` panel labels, optional dashed borders, inter-panel arrows, free-form graphic annotations, and an English journal-style caption. Figures are exported as PNG or vector PDF. All layout units are millimetres, with a maximum canvas width of 210 mm (A4 width).
+
+## Download
+
+Get the latest `FigureStudio.exe` from [Releases](https://github.com/lAjunl/figure-studio/releases/latest). It is a single-file, console-free Windows executable; Python is not required on the target machine.
+
+- Windows 10 / 11, 64-bit.
+- The executable unpacks to a temporary directory on first launch.
+- The build is unsigned, so SmartScreen may show “Unknown publisher”. Verify that the file comes from this repository's Releases page before running it.
+
+## Quick start
+
+1. **Import images** with the toolbar button, drag and drop, or `Ctrl+I`. PNG, JPG, TIFF, WebP and BMP are supported.
+2. **Add captions (optional)** in the right inspector. Empty panel captions are skipped.
+3. **Click Auto compose.** The tool builds equal-height rows, and promotes a chart + schematic pair into a hero band when a schematic is detected.
+4. **Fine-tune** canvas width, gaps, labels and borders. Switch to **Manual** to drag and resize panels directly on the canvas.
+5. **Preview and export** to PNG or PDF. Save the project with `Ctrl+S` as a `.figureproj` file.
+
+The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUIDE.md), and in-app with `F1`.
+
+## Features
+
+- Five layouts: content-aware auto, horizontal rows, vertical stack, grid, and manual.
+- Equal-height rows with aspect-ratio-based widths; “fit on one page” heuristics.
+- Manual editing with drag, corner resize, aspect lock, 1 mm snapping, collision push animation, undo/redo.
+- Non-destructive crop, auto white-border trim, ratio presets, per-panel content-type override.
+- Times New Roman panel labels, optional dashed borders, per-panel label toggle and override.
+- Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and styled labels.
+- 18 research-oriented graphic shapes with fill, border styles, rotation, flip, opacity, layering, and inside/outside text.
+- Optional English journal caption with prefix, title sentence, separator and trailing period.
+- PNG (selectable dpi, transparent background) and vector PDF export.
+- `.figureproj` project files with a copied `_assets` image folder.
+
+### Shapes and help
+
+![Graphic shapes](docs/images/shapes.png)
+
+<p>
+  <img src="docs/images/help.png" width="49%" alt="In-app help">
+  <img src="docs/images/about.png" width="49%" alt="About Figure Studio">
+</p>
+
+## Run from source
+
+Requires Python 3.10+ and PySide6.
+
+```bash
+git clone https://github.com/lAjunl/figure-studio.git
+cd figure-studio
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+On Windows, `start_silent.vbs` launches the app with `pythonw`, without a console window.
+
+### Build the executable
+
+```bash
+pip install -r requirements-dev.txt
+python -m PyInstaller --noconfirm --clean FigureStudio.spec
+```
+
+The output is `dist\FigureStudio.exe`. See `build_exe.bat` for a one-click build.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python tests/run_all.py
+```
+
+The tests use synthetic images and do not require private material. Screenshots and sample projects are written to `scratch/`, which is ignored by Git.
+
+## Project structure
+
+```text
+app/                    application code
+  main_window.py        main window, menus, project lifecycle
+  canvas.py             canvas items and interactions
+  layout.py             five layout modes and content heuristics
+  arrow_router.py       obstacle-avoiding arrow routing
+  graphic_arrows.py     shape paths, text, graphics items
+  inspector.py          right-hand settings panel
+  preview.py            read-only preview dialog
+  help_dialog.py        in-app help and about dialogs
+  exporter.py           PNG / PDF export
+  project_io.py         .figureproj and _assets handling
+  theme.py              colors, QSS, icons
+assets/                 icons and SVG assets
+docs/                   user guide, development notes, screenshots
+tests/                  automated tests and visual checks
+main.py                 entry point
+FigureStudio.spec       PyInstaller configuration
+```
+
+## Design notes
+
+- Scene and layout units are millimetres; export converts physical size and dpi to pixels.
+- Panel labels always use Times New Roman; UI uses Segoe UI / Microsoft YaHei UI.
+- Captions are not burned into the figure; copy or export them separately.
+- Arrow lines sit below panels so they never hide image content; arrow labels are drawn above panels.
+- Preview and export share the same `QGraphicsScene`, so what you see is what you export.
+- Canvas height is content-driven; exports crop to the graphics bounding box.
+
+## Known limitations
+
+- PDF panel labels are vector paths, not selectable text, to keep glyphs consistent across machines.
+- Manual collision resolution cascades downward rather than simulating arbitrary physics.
+- Arrow routing is automatic, has no draggable waypoints, and may pass behind panels in extremely crowded layouts.
+- Each arrow and shape supports one text box; text boxes cannot be dragged directly; multi-select/grouping is not implemented.
+- TIFF export and Chinese caption templates are not available yet.
+- The executable is unsigned.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Report security issues privately as described in [SECURITY.md](SECURITY.md). Community standards are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+## Citation
+
+If Figure Studio helps your work, cite it via [CITATION.cff](CITATION.cff). A GitHub star is also appreciated.
+
+## License
+
+[MIT License](LICENSE).
+
+## Author
+
+**lAjunl** · [GitHub](https://github.com/lAjunl)
+
+Repository: <https://github.com/lAjunl/figure-studio>  
+Issues: <https://github.com/lAjunl/figure-studio/issues>  
+Releases: <https://github.com/lAjunl/figure-studio/releases>

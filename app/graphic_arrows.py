@@ -1,0 +1,477 @@
+"""Filled graphic arrows used as free-standing figure annotations."""
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QColor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen,
+    QPixmap, QPolygonF, QTransform,
+)
+from PySide6.QtWidgets import QGraphicsItem
+
+from . import theme
+
+SHAPE_LABELS = {
+    "block": "单向块箭头",
+    "double": "双向块箭头",
+    "bent": "直角弯折箭头",
+    "curved": "弧形块箭头",
+    "cycle": "循环箭头",
+    "chevron": "V 形箭头",
+    "taper": "楔形箭头",
+    "rect": "矩形",
+    "round_rect": "圆角矩形",
+    "ellipse": "圆 / 椭圆",
+    "triangle": "三角形",
+    "diamond": "菱形",
+    "hexagon": "六边形",
+    "parallelogram": "平行四边形",
+    "cylinder": "圆柱体",
+    "document": "文档",
+    "bracket": "方括号",
+    "brace": "花括号",
+}
+SHAPE_GROUPS = (
+    ("箭头", ("block", "double", "bent", "curved", "cycle", "chevron", "taper")),
+    ("基础形状", ("rect", "round_rect", "ellipse", "triangle", "diamond", "hexagon", "parallelogram")),
+    ("科研符号", ("cylinder", "document", "bracket", "brace")),
+)
+SHAPE_KINDS = tuple(SHAPE_LABELS)
+MM_PER_INCH = 25.4
+
+
+def _polygon(w: float, h: float, points: list[tuple[float, float]]) -> QPainterPath:
+    path = QPainterPath()
+    path.setFillRule(Qt.WindingFill)
+    path.addPolygon(QPolygonF([QPointF(x * w, y * h) for x, y in points]))
+    path.closeSubpath()
+    return path
+
+
+def _block(w: float, h: float) -> QPainterPath:
+    head = min(0.42 * w, 0.9 * h)
+    return _polygon(w, h, [
+        (0.0, 0.28), ((w - head) / w, 0.28), ((w - head) / w, 0.0),
+        (1.0, 0.5), ((w - head) / w, 1.0), ((w - head) / w, 0.72),
+        (0.0, 0.72),
+    ])
+
+
+def _double(w: float, h: float) -> QPainterPath:
+    head = min(0.3 * w, 0.8 * h)
+    return _polygon(w, h, [
+        (0.0, 0.5), (head / w, 0.0), (head / w, 0.28),
+        (1.0 - head / w, 0.28), (1.0 - head / w, 0.0),
+        (1.0, 0.5), (1.0 - head / w, 1.0), (1.0 - head / w, 0.72),
+        (head / w, 0.72), (head / w, 1.0),
+    ])
+
+
+def _bent(w: float, h: float) -> QPainterPath:
+    horizontal = QPainterPath()
+    horizontal.addRect(0.0, 0.56 * h, 0.72 * w, 0.22 * h)
+    vertical = QPainterPath()
+    vertical.addRect(0.46 * w, 0.17 * h, 0.24 * w, 0.61 * h)
+    head = _polygon(w, h, [
+        (0.38, 0.17), (0.82, 0.17), (0.60, 0.0),
+    ])
+    path = horizontal.united(vertical).united(head)
+    path.setFillRule(Qt.WindingFill)
+    return path
+
+
+def _arc_arrow(
+    w: float, h: float, start_angle: float, sweep: float, stroke_ratio: float
+) -> QPainterPath:
+    rect = QRectF(0.13 * w, 0.13 * h, 0.74 * w, 0.74 * h)
+    center = QPainterPath()
+    center.arcMoveTo(rect, start_angle)
+    center.arcTo(rect, start_angle, sweep)
+    width = max(0.8, min(w, h) * stroke_ratio)
+    stroker = QPainterPathStroker()
+    stroker.setWidth(width)
+    stroker.setCapStyle(Qt.FlatCap)
+    stroker.setJoinStyle(Qt.RoundJoin)
+    band = stroker.createStroke(center)
+    if center.isEmpty():
+        return band
+    end = center.pointAtPercent(1.0)
+    before = center.pointAtPercent(0.97)
+    dx, dy = end.x() - before.x(), end.y() - before.y()
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        return band
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    head_len = max(1.2, min(w, h) * 0.19)
+    half = max(0.9, min(w, h) * 0.12)
+    head = QPainterPath()
+    head.setFillRule(Qt.WindingFill)
+    head.addPolygon(QPolygonF([
+        QPointF(end.x() + ux * head_len, end.y() + uy * head_len),
+        QPointF(end.x() + nx * half, end.y() + ny * half),
+        QPointF(end.x() - nx * half, end.y() - ny * half),
+    ]))
+    head.closeSubpath()
+    path = band.united(head)
+    path.setFillRule(Qt.WindingFill)
+    return path
+
+
+def _curved(w: float, h: float) -> QPainterPath:
+    return _arc_arrow(w, h, 205.0, -145.0, 0.16)
+
+
+def _cycle(w: float, h: float) -> QPainterPath:
+    return _arc_arrow(w, h, 42.0, -300.0, 0.14)
+
+
+def _chevron(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [
+        (0.0, 0.2), (0.62, 0.2), (0.96, 0.5),
+        (0.62, 0.8), (0.0, 0.8), (0.24, 0.5),
+    ])
+
+
+def _taper(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [
+        (0.0, 0.06), (0.54, 0.16), (1.0, 0.5),
+        (0.54, 0.84), (0.0, 0.94), (0.18, 0.5),
+    ])
+
+
+def _rect(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addRect(0, 0, w, h)
+    return path
+
+
+def _round_rect(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    radius = min(w, h) * 0.16
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    return path
+
+
+def _ellipse(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addEllipse(QRectF(0, 0, w, h))
+    return path
+
+
+def _triangle(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)])
+
+
+def _diamond(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
+
+
+def _hexagon(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [
+        (0.25, 0.0), (0.75, 0.0), (1.0, 0.5),
+        (0.75, 1.0), (0.25, 1.0), (0.0, 0.5),
+    ])
+
+
+def _parallelogram(w: float, h: float) -> QPainterPath:
+    return _polygon(w, h, [(0.22, 0.0), (1.0, 0.0), (0.78, 1.0), (0.0, 1.0)])
+
+
+def _cylinder(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    top = QRectF(0, 0, w, 0.28 * h)
+    bottom = QRectF(0, 0.72 * h, w, 0.28 * h)
+    path.moveTo(0, 0.14 * h)
+    path.arcTo(top, 180, -180)
+    path.lineTo(w, 0.86 * h)
+    path.arcTo(bottom, 0, -180)
+    path.closeSubpath()
+    return path
+
+
+def _document(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    path.moveTo(0, 0)
+    path.lineTo(w, 0)
+    path.lineTo(w, 0.82 * h)
+    path.cubicTo(0.72 * w, 0.96 * h, 0.54 * w, 0.74 * h, 0.3 * w, 0.86 * h)
+    path.cubicTo(0.2 * w, 0.91 * h, 0.08 * w, 0.89 * h, 0, 0.92 * h)
+    path.closeSubpath()
+    return path
+
+
+def _bracket(w: float, h: float) -> QPainterPath:
+    thick = max(1.5, min(w * 0.28, h * 0.075))
+    return _polygon(w, h, [
+        (0.0, 0.0), (1.0, 0.0), (1.0, thick / h),
+        (thick / w, thick / h), (thick / w, 1.0 - thick / h),
+        (1.0, 1.0 - thick / h), (1.0, 1.0), (0.0, 1.0),
+    ])
+
+
+def _brace(w: float, h: float) -> QPainterPath:
+    center = QPainterPath()
+    center.moveTo(0.82 * w, 0.0)
+    center.cubicTo(0.58 * w, 0.02 * h, 0.60 * w, 0.16 * h, 0.60 * w, 0.33 * h)
+    center.cubicTo(0.60 * w, 0.44 * h, 0.50 * w, 0.50 * h, 0.28 * w, 0.50 * h)
+    center.cubicTo(0.50 * w, 0.50 * h, 0.60 * w, 0.56 * h, 0.60 * w, 0.67 * h)
+    center.cubicTo(0.60 * w, 0.84 * h, 0.58 * w, 0.98 * h, 0.82 * w, h)
+    width = max(1.0, min(w, h) * 0.10)
+    stroker = QPainterPathStroker()
+    stroker.setWidth(width)
+    stroker.setCapStyle(Qt.FlatCap)
+    stroker.setJoinStyle(Qt.RoundJoin)
+    path = stroker.createStroke(center)
+    path.setFillRule(Qt.WindingFill)
+    return path
+
+
+def build_shape_path(kind: str, w: float, h: float) -> QPainterPath:
+    w, h = max(1.0, float(w)), max(1.0, float(h))
+    builder = {
+        "block": _block, "double": _double, "bent": _bent,
+        "curved": _curved, "cycle": _cycle, "chevron": _chevron,
+        "taper": _taper, "rect": _rect, "round_rect": _round_rect,
+        "ellipse": _ellipse, "triangle": _triangle, "diamond": _diamond,
+        "hexagon": _hexagon, "parallelogram": _parallelogram,
+        "cylinder": _cylinder, "document": _document,
+        "bracket": _bracket, "brace": _brace,
+    }.get(kind, _block)
+    path = builder(w, h)
+    path.setFillRule(Qt.WindingFill)
+    return path
+
+
+def text_path(text: str, size_pt: float, bold: bool, italic: bool) -> QPainterPath:
+    font = QFont("Times New Roman")
+    font.setPixelSize(100)
+    font.setBold(bold)
+    font.setItalic(italic)
+    path = QPainterPath()
+    path.addText(0.0, 0.0, font, text)
+    em_mm = size_pt * MM_PER_INCH / 72.0
+    transform = QTransform()
+    transform.scale(em_mm / 100.0, em_mm / 100.0)
+    path = transform.map(path)
+    bounds = path.boundingRect()
+    path.translate(-bounds.left(), -bounds.top())
+    return path
+
+
+def shape_icon(kind: str, size: int = 38) -> QPixmap:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    path = build_shape_path(kind, 32.0, 20.0)
+    bounds = path.boundingRect()
+    if bounds.width() > 0 and bounds.height() > 0:
+        scale = min((size - 8) / bounds.width(), (size - 8) / bounds.height())
+        painter.translate(
+            (size - bounds.width() * scale) / 2,
+            (size - bounds.height() * scale) / 2,
+        )
+        painter.scale(scale, scale)
+        painter.translate(-bounds.left(), -bounds.top())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.TEXT))
+        painter.drawPath(path)
+    painter.end()
+    return pixmap
+
+
+class GraphicShapeItem(QGraphicsItem):
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self._w = max(1.0, settings.w)
+        self._h = max(1.0, settings.h)
+        self._path = QPainterPath()
+        self._label_path = QPainterPath()
+        self._label_box = QRectF()
+        self._has_label = False
+        self._margin = 0.0
+        self.setFlag(QGraphicsItem.ItemIsSelectable, True)
+        self.setAcceptedMouseButtons(Qt.LeftButton)
+        self._build()
+
+    def _build(self) -> None:
+        self.prepareGeometryChange()
+        path = build_shape_path(self.settings.kind, self._w, self._h)
+        if self.settings.flip_h:
+            flip = QTransform()
+            flip.translate(self._w, 0)
+            flip.scale(-1, 1)
+            path = flip.map(path)
+        self._path = path
+        self.setTransformOriginPoint(self._w / 2, self._h / 2)
+        self.setRotation(self.settings.rotation)
+        self.setZValue(25 if self.settings.on_top else 5)
+        self._build_label()
+
+    def sync_from_model(self, settings, margin: float) -> None:
+        self.settings = settings
+        self._margin = margin
+        self._w = max(1.0, settings.w)
+        self._h = max(1.0, settings.h)
+        self.setPos(margin + settings.x, margin + settings.y)
+        self._build()
+
+    def set_preview_geometry(
+        self, x: float, y: float, w: float, h: float, rotation: float
+    ) -> None:
+        self._w = max(1.0, w)
+        self._h = max(1.0, h)
+        self.setPos(self._margin + x, self._margin + y)
+        self._build()
+        self.setRotation(rotation)
+
+    def scene_geometry(self) -> tuple[float, float, float, float, float]:
+        return (
+            self.pos().x() - self._margin,
+            self.pos().y() - self._margin,
+            self._w,
+            self._h,
+            self.rotation(),
+        )
+
+    def _build_label(self) -> None:
+        self._has_label = False
+        self._label_path = QPainterPath()
+        self._label_box = QRectF()
+        text = self.settings.label.strip()
+        if not text:
+            return
+        path = text_path(
+            text, self.settings.label_font_size_pt,
+            self.settings.label_bold, self.settings.label_italic,
+        )
+        bounds = path.boundingRect()
+        pad = max(0.0, self.settings.label_padding_mm)
+        box_w = bounds.width() + pad * 2
+        box_h = bounds.height() + pad * 2
+        gap = max(1.2, pad + 0.8)
+        placement = self.settings.label_placement or "inside"
+        if placement == "above":
+            center = QPointF(self._w / 2, -gap - box_h / 2)
+        elif placement == "below":
+            center = QPointF(self._w / 2, self._h + gap + box_h / 2)
+        elif placement == "left":
+            center = QPointF(-gap - box_w / 2, self._h / 2)
+        elif placement == "right":
+            center = QPointF(self._w + gap + box_w / 2, self._h / 2)
+        else:
+            center = QPointF(self._w / 2, self._h / 2)
+        center += QPointF(
+            self.settings.label_offset_x_mm, self.settings.label_offset_y_mm
+        )
+        box = QRectF(
+            center.x() - box_w / 2, center.y() - box_h / 2, box_w, box_h
+        )
+        path.translate(box.left() + pad, box.top() + pad)
+        self._label_path = path
+        self._label_box = box
+        self._has_label = True
+
+    def _label_pen(self, style: str) -> Qt.PenStyle:
+        return {
+            "solid": Qt.SolidLine, "dashed": Qt.DashLine,
+            "dotted": Qt.DotLine,
+        }.get(style, Qt.SolidLine)
+
+    def _draw_label(self, painter: QPainter) -> None:
+        if not self._has_label:
+            return
+        painter.save()
+        if not self.settings.label_rotate_with_shape and abs(self.rotation()) > 1e-6:
+            center = self._label_box.center()
+            painter.translate(center)
+            painter.rotate(-self.rotation())
+            painter.translate(-center)
+        if self.settings.label_background_enabled:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(self.settings.label_background))
+            painter.drawRoundedRect(self._label_box, 0.8, 0.8)
+        if (
+            self.settings.label_border_style
+            and self.settings.label_border_style != "none"
+        ):
+            width = max(
+                0.03,
+                self.settings.label_border_width_pt * MM_PER_INCH / 72.0,
+            )
+            pen = QPen(QColor(self.settings.label_border_color))
+            pen.setWidthF(width)
+            pen.setStyle(self._label_pen(self.settings.label_border_style))
+            pen.setJoinStyle(Qt.MiterJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(self._label_box, 0.8, 0.8)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self._label_color()))
+        painter.drawPath(self._label_path)
+        painter.restore()
+
+    def _label_color(self) -> str:
+        if not getattr(self.settings, "label_auto_color", True):
+            return self.settings.label_color
+        if self.settings.label_background_enabled:
+            color = QColor(self.settings.label_background)
+        elif (
+            self.settings.label_placement == "inside"
+            and self.settings.fill_enabled
+        ):
+            color = QColor(self.settings.fill_color)
+        else:
+            color = QColor("#FFFFFF")
+        luminance = (
+            0.2126 * color.redF() + 0.7152 * color.greenF() + 0.0722 * color.blueF()
+        )
+        return "#FFFFFF" if luminance < 0.55 else "#1D1D1F"
+
+    def boundingRect(self) -> QRectF:
+        pen = max(0.0, self.settings.border_width_pt * MM_PER_INCH / 72.0)
+        rect = self._path.boundingRect().adjusted(
+            -pen - 1.0, -pen - 1.0, pen + 1.0, pen + 1.0
+        )
+        if self._has_label:
+            rect = rect.united(self._label_box.adjusted(-0.6, -0.6, 0.6, 0.6))
+        return rect
+
+    def shape(self) -> QPainterPath:
+        path = QPainterPath(self._path)
+        if self._has_label:
+            path.addRect(self._label_box.adjusted(-0.4, -0.4, 0.4, 0.4))
+        return path
+
+    def paint(self, painter: QPainter, option, widget=None) -> None:
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setOpacity(max(0.05, min(1.0, self.settings.opacity)))
+        if self.settings.fill_enabled:
+            painter.setBrush(QColor(self.settings.fill_color))
+        else:
+            painter.setBrush(Qt.NoBrush)
+        border = max(0.0, self.settings.border_width_pt * MM_PER_INCH / 72.0)
+        if border > 0:
+            pen = QPen(QColor(self.settings.border_color))
+            pen.setWidthF(border)
+            pen.setJoinStyle(Qt.RoundJoin)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setStyle(self._label_pen(self.settings.border_style))
+            painter.setPen(pen)
+        else:
+            painter.setPen(Qt.NoPen)
+        painter.drawPath(self._path)
+        self._draw_label(painter)
+
+        if self.isSelected():
+            painter.setOpacity(1.0)
+            pen = QPen(QColor(theme.ACCENT), 0)
+            pen.setCosmetic(True)
+            pen.setWidthF(1.4)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(QRectF(0, 0, self._w, self._h).adjusted(-0.7, -0.7, 0.7, 0.7))

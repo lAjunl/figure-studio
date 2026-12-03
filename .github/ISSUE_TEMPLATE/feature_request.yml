@@ -1,0 +1,56 @@
+name: 功能建议
+description: 提出新的排版、标注、导出或交互能力
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先说明使用场景，再描述方案。Figure Studio 是通用工具，功能最好能服务一类论文组图，
+        而不是只针对某一张图。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 现在的工作流在哪里卡住了？你目前怎么绕过？
+      placeholder: 我在排 3 行 4 列的图版时，需要……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案
+      description: 你希望工具怎么操作？如果有界面草图或参考软件，可以附上。
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+      description: 有没有其他做法？为什么不够好？
+    validations:
+      required: false
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影响范围
+      options:
+        - 排版 / 布局
+        - 图片裁剪 / 尺寸
+        - 序号 / 边框 / 图注
+        - 箭头 / 图形形状
+        - 导出 / 工程文件
+        - 界面 / 性能 / 其他
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 Issue，确认不是重复建议。
+          required: true

@@ -1,0 +1,1628 @@
+"""Main window for Figure Studio."""
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction, QColor, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter,
+)
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from . import exporter, project_io, theme
+from .canvas import ArrowItem, FigureScene, FigureView, GraphicShapeItem, PanelItem
+from .content import analyze_image
+from .crop_dialog import CropDialog
+from .graphic_arrows import SHAPE_LABELS
+from .help_dialog import AboutDialog, HelpDialog, open_url
+from .inspector import Inspector
+from .layout import content_order, effective_mode, layout_panels
+from .models import ArrowSettings, GraphicShape, Panel, Project
+from .panel_list import PanelList, make_thumbnail
+from .preview import PreviewDialog
+from .version import ISSUES_URL, REPO_URL
+from .widgets import (
+    Card, IconButton, PillLabel, make_button,
+)
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
+IMAGE_FILTER = "图片 (*.png *.jpg *.jpeg *.tif *.tiff *.webp *.bmp)"
+
+
+def load_image(path: str) -> QImage:
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    try:
+        reader.setAllocationLimit(0)
+    except Exception:
+        pass
+    return reader.read()
+
+
+class _InlineEdit(QLineEdit):
+    cancelled = Signal()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def cropped_image(image: QImage, crop) -> QImage:
+    if image.isNull() or not crop:
+        return image
+    rect = QRect(
+        round(crop[0] * image.width()), round(crop[1] * image.height()),
+        max(1, round(crop[2] * image.width())),
+        max(1, round(crop[3] * image.height())),
+    ).intersected(image.rect())
+    if rect.isEmpty():
+        return image
+    return image.copy(rect)
+
+
+def placeholder_image() -> QImage:
+    image = QImage(800, 600, QImage.Format_ARGB32)
+    image.fill(QColor("#F1F1F4"))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    font = QFont(theme.ui_font_family())
+    font.setPointSizeF(18)
+    painter.setFont(font)
+    painter.setPen(QColor("#9A9AA0"))
+    painter.drawText(image.rect(), Qt.AlignCenter, "图片缺失")
+    painter.end()
+    return image
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.project = Project()
+        self.images: dict[str, QImage] = {}
+        self.thumbs: dict[str, QImage] = {}
+        self.composed = False
+        self._rects = []
+        self._layout_mode_seen = "stack"
+        self._dirty = False
+        self.project_path: Path | None = None
+        self._sync_selection = False
+        self._selected_arrow_id: str | None = None
+        self._selected_shape_id: str | None = None
+        self._inline_editor: _InlineEdit | None = None
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._manual_canvas_width: float | None = None
+        self._last_dir = str(Path.home())
+
+        self.setWindowTitle("未命名 — Figure Studio")
+        self.setWindowIcon(theme.app_icon())
+        self.resize(1440, 920)
+        self.setMinimumSize(1180, 760)
+        self.setAcceptDrops(True)
+
+        self.scene = FigureScene(self)
+        self.inspector = Inspector(self)
+        self.panel_list = PanelList()
+
+        self._build_ui()
+        self._build_menu()
+        self.inspector.bind(self.project)
+        self._connect()
+        self._refresh_all(fit=True)
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        central = QWidget()
+        central.setObjectName("Root")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(18, 14, 18, 10)
+        root.setSpacing(12)
+
+        root.addLayout(self._build_header())
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        body.addWidget(self._build_left())
+        body.addWidget(self._build_center(), 1)
+        body.addWidget(self.inspector)
+        root.addLayout(body, 1)
+
+        self.statusBar().showMessage("准备就绪")
+
+    def _build_header(self) -> QHBoxLayout:
+        header = QHBoxLayout()
+        header.setSpacing(8)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(0)
+        title = QLabel("Figure Studio")
+        title.setObjectName("AppTitle")
+        subtitle = QLabel("科研组图 · 按纵横比自动等高排版")
+        subtitle.setObjectName("AppSubtitle")
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        header.addLayout(title_col)
+        header.addSpacing(12)
+
+        self.gate_pill = PillLabel("等待导入", "info")
+        header.addWidget(self.gate_pill)
+        header.addStretch(1)
+
+        self.import_btn = make_button("导入图片", "plus")
+        self.auto_btn = make_button("自动组图", "wand", primary=True)
+        self.preview_btn = make_button("预览", "eye")
+        self.export_btn = make_button("导出", "download")
+        for button in (self.import_btn, self.auto_btn, self.preview_btn, self.export_btn):
+            button.setMinimumHeight(32)
+            header.addWidget(button)
+        return header
+
+    def _build_left(self) -> QWidget:
+        card = Card()
+        card.setFixedWidth(278)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("图片")
+        title.setObjectName("SectionTitle")
+        head.addWidget(title)
+        self.count_label = QLabel("0")
+        self.count_label.setObjectName("Value")
+        head.addWidget(self.count_label)
+        head.addStretch(1)
+        add_btn = IconButton("plus", "导入图片")
+        head.addWidget(add_btn)
+        self.left_delete_btn = IconButton("trash", "移除选中的图片")
+        self.left_delete_btn.setEnabled(False)
+        head.addWidget(self.left_delete_btn)
+        layout.addLayout(head)
+
+        hint = QLabel(
+            "拖动可调整阅读顺序；自动模式下画布拖拽交换位置，手动模式下直接移动。"
+        )
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        layout.addWidget(self.panel_list, 1)
+        add_btn.clicked.connect(self.import_images)
+        self.left_delete_btn.clicked.connect(self._remove_selected_panel)
+        return card
+
+    def _build_center(self) -> QWidget:
+        wrap = QWidget()
+        layout = QVBoxLayout(wrap)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        label = QLabel("画布")
+        label.setObjectName("SectionTitle")
+        bar.addWidget(label)
+        self.state_pill = PillLabel("未导入", "info")
+        bar.addWidget(self.state_pill)
+        self.undo_btn = make_button("撤销", ghost=True)
+        self.redo_btn = make_button("重做", ghost=True)
+        self.undo_btn.setEnabled(False)
+        self.redo_btn.setEnabled(False)
+        bar.addWidget(self.undo_btn)
+        bar.addWidget(self.redo_btn)
+        bar.addStretch(1)
+
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setObjectName("Value")
+        self.zoom_label.setFixedWidth(46)
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        minus = make_button("−", ghost=True)
+        plus = make_button("+", ghost=True)
+        fit = make_button("适应宽度", ghost=True)
+        for b in (minus, plus):
+            b.setFixedWidth(32)
+        bar.addWidget(minus)
+        bar.addWidget(self.zoom_label)
+        bar.addWidget(plus)
+        bar.addWidget(fit)
+        layout.addLayout(bar)
+
+        card = Card()
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(1, 1, 1, 1)
+        card_layout.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        self.empty_page = self._build_empty_page()
+        self.view_page = QWidget()
+        view_layout = QVBoxLayout(self.view_page)
+        view_layout.setContentsMargins(0, 0, 0, 0)
+        self.view = FigureView(self.scene)
+        self.view.setStyleSheet("background: transparent; border: none;")
+        view_layout.addWidget(self.view)
+        self.stack.addWidget(self.empty_page)
+        self.stack.addWidget(self.view_page)
+        card_layout.addWidget(self.stack)
+        layout.addWidget(card, 1)
+
+        self.zoom_minus_btn = minus
+        self.zoom_plus_btn = plus
+        self.fit_btn = fit
+        return wrap
+
+    def _build_empty_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(26, 26, 26, 26)
+
+        zone = QFrame()
+        zone.setObjectName("DropZone")
+        zone.setStyleSheet(
+            "QFrame#DropZone { background: #FBFBFC; border: 1.5px dashed #C9C9CE;"
+            " border-radius: 14px; }"
+        )
+        inner = QVBoxLayout(zone)
+        inner.setContentsMargins(40, 40, 40, 40)
+        inner.setSpacing(10)
+        inner.addStretch(1)
+
+        icon = QLabel()
+        icon.setPixmap(theme.icon("image").pixmap(QSize(54, 54)))
+        icon.setAlignment(Qt.AlignCenter)
+        inner.addWidget(icon)
+
+        title = QLabel("把图片拖到这里")
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet("font-size: 14pt; font-weight: 600; color: #1D1D1F;")
+        inner.addWidget(title)
+
+        subtitle = QLabel(
+            "支持 PNG / JPG / TIFF / WebP，可一次多选\n"
+            "导入后可直接自动组图；分图图注可选，填了才会生成"
+        )
+        subtitle.setAlignment(Qt.AlignCenter)
+        subtitle.setObjectName("Hint")
+        subtitle.setStyleSheet("font-size: 9.5pt; color: #86868B;")
+        inner.addWidget(subtitle)
+
+        inner.addSpacing(8)
+        button_row = QHBoxLayout()
+        button_row.addStretch(1)
+        self.empty_import_btn = make_button("选择图片", "plus", primary=True)
+        button_row.addWidget(self.empty_import_btn)
+        button_row.addStretch(1)
+        inner.addLayout(button_row)
+        inner.addStretch(1)
+
+        layout.addWidget(zone)
+        return page
+
+    def _build_menu(self) -> None:
+        menu = self.menuBar()
+        file_menu = menu.addMenu("文件")
+
+        def add(text: str, shortcut: str | None, slot):
+            action = QAction(text, self)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(slot)
+            file_menu.addAction(action)
+            return action
+
+        add("新建工程", "Ctrl+N", self.new_project)
+        add("导入图片…", "Ctrl+I", self.import_images)
+        file_menu.addSeparator()
+        add("打开工程…", "Ctrl+Shift+O", self.open_project)
+        add("保存", "Ctrl+S", self.save_project)
+        add("另存为…", "Ctrl+Shift+S", self.save_project_as)
+        file_menu.addSeparator()
+        add("导出 PNG…", "Ctrl+E", self.export_png)
+        add("导出 PDF…", None, self.export_pdf)
+        add("复制图注", "Ctrl+Shift+C", self.copy_caption)
+        file_menu.addSeparator()
+        add("退出", "Ctrl+Q", self.close)
+
+        insert_menu = menu.addMenu("插入")
+        for kind, label in SHAPE_LABELS.items():
+            action = QAction(label, self)
+            action.triggered.connect(
+                lambda checked=False, k=kind: self.add_graphic_arrow(k)
+            )
+            insert_menu.addAction(action)
+
+        help_menu = menu.addMenu("帮助")
+        help_action = QAction("使用帮助", self)
+        help_action.setShortcut(QKeySequence("F1"))
+        help_action.triggered.connect(self._help)
+        help_menu.addAction(help_action)
+        help_menu.addSeparator()
+        repo_action = QAction("GitHub 项目主页", self)
+        repo_action.triggered.connect(lambda: open_url(REPO_URL))
+        help_menu.addAction(repo_action)
+        issue_action = QAction("报告问题", self)
+        issue_action.triggered.connect(lambda: open_url(ISSUES_URL))
+        help_menu.addAction(issue_action)
+        help_menu.addSeparator()
+        about = QAction("关于 Figure Studio", self)
+        about.triggered.connect(self._about)
+        help_menu.addAction(about)
+
+    # ------------------------------------------------------------------
+    # signal wiring
+    # ------------------------------------------------------------------
+    def _connect(self) -> None:
+        self.import_btn.clicked.connect(self.import_images)
+        self.empty_import_btn.clicked.connect(self.import_images)
+        self.auto_btn.clicked.connect(self.auto_compose)
+        self.preview_btn.clicked.connect(self.open_preview)
+        self.export_btn.clicked.connect(self._show_export_menu)
+        self.fit_btn.clicked.connect(self.view.fit_width)
+        self.zoom_minus_btn.clicked.connect(self.view.zoom_out)
+        self.zoom_plus_btn.clicked.connect(self.view.zoom_in)
+        self.undo_btn.clicked.connect(self._undo)
+        self.redo_btn.clicked.connect(self._redo)
+
+        self.panel_list.orderChanged.connect(self._on_list_order)
+        self.panel_list.panelSelected.connect(self._on_list_selected)
+        self.panel_list.deleteRequested.connect(self._remove_panel)
+        self.scene.selectionChanged.connect(self._on_scene_selection)
+        self.view.swapRequested.connect(self._on_canvas_swap)
+        self.view.filesDropped.connect(self._on_files_dropped)
+        self.view.arrowConnectRequested.connect(self._connect_arrow)
+        self.view.arrowEditRequested.connect(self._edit_arrow_label)
+        self.view.arrowDeleteRequested.connect(self._remove_arrow)
+        self.view.arrowAnchorChanged.connect(self._on_arrow_anchor)
+        self.view.shapeGeometryChanged.connect(self._on_shape_geometry)
+        self.view.shapeDeleteRequested.connect(self._remove_shape)
+        self.view.manualEditFinished.connect(self._on_manual_edit)
+        self.view.undoRequested.connect(self._undo)
+        self.view.redoRequested.connect(self._redo)
+        self.view.handleHoverChanged.connect(self._on_handle_hint)
+        self.inspector.cropRequested.connect(self._crop_panel)
+        self.inspector.shapeAddRequested.connect(self.add_graphic_arrow)
+        self.inspector.shapeDeleteRequested.connect(self._remove_shape)
+        self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{round(z * 100)}%"))
+
+        self.inspector.settingsChanged.connect(self._on_settings)
+        self.inspector.removePanelRequested.connect(self._remove_panel)
+        self.inspector.exportRequested.connect(self._on_inspector_export)
+        self.inspector.exportOptionsChanged.connect(self._update_export_info)
+        self.inspector.arrowAddRequested.connect(self._add_arrow)
+        self.inspector.arrowRemoveRequested.connect(self._remove_arrow)
+
+    # ------------------------------------------------------------------
+    # state helpers
+    # ------------------------------------------------------------------
+    def _refresh_all(self, fit: bool = False) -> None:
+        self._refresh_list()
+        self._apply_layout(fit=fit)
+        self._refresh_caption()
+        self._update_export_info()
+        self._refresh_gate()
+        self._update_title()
+
+    def _refresh_list(self, selected_id: str | None = None) -> None:
+        for panel in self.project.panels:
+            if panel.id not in self.thumbs:
+                image = self.images.get(panel.id)
+                if image is None:
+                    image = placeholder_image()
+                self.thumbs[panel.id] = make_thumbnail(image)
+        self.panel_list.refresh(
+            self.project.panels, self.thumbs, self.project.markers(), selected_id
+        )
+        self.count_label.setText(str(len(self.project.panels)))
+        self.inspector.refresh_arrows(self.project, select_arrow_id=self._selected_arrow_id)
+        if self._selected_arrow_id is None and self.inspector.panel is not None:
+            self.inspector.clear_arrow_selection()
+        self._update_left_delete()
+
+    def _apply_layout(self, fit: bool = False) -> None:
+        if not self.project.panels:
+            self._selected_arrow_id = None
+            self._selected_shape_id = None
+            self.scene.clear_panels()
+            self._rects = []
+            self.stack.setCurrentIndex(0)
+            self._refresh_gate()
+            self._update_export_info()
+            return
+
+        self.stack.setCurrentIndex(1)
+        if self.composed:
+            settings = self.project.layout
+            mode = effective_mode(self.project.panels, settings)
+        else:
+            settings = replace(self.project.layout, mode="stack")
+            mode = "stack"
+        mode_changed = mode != self._layout_mode_seen
+        self._layout_mode_seen = mode
+        if mode == "manual":
+            if self._manual_canvas_width is None:
+                self._manual_canvas_width = settings.canvas_width_mm
+            elif abs(settings.canvas_width_mm - self._manual_canvas_width) > 0.01:
+                ratio = settings.canvas_width_mm / max(1e-6, self._manual_canvas_width)
+                for panel in self.project.panels:
+                    if panel.manual_rect:
+                        panel.manual_rect = [v * ratio for v in panel.manual_rect]
+                self._manual_canvas_width = settings.canvas_width_mm
+        else:
+            self._manual_canvas_width = None
+
+        self._rects = layout_panels(self.project.panels, settings)
+        self.view.set_margin(settings.margin_mm)
+        self.view.set_canvas_width(settings.canvas_width_mm)
+        self.view.set_manual_mode(mode == "manual")
+        self._sync_selection = True
+        self.scene.sync(self.project, self.images, self._rects, settings.margin_mm)
+        self._sync_selection = False
+        self._restore_arrow_selection()
+        self.inspector.refresh_panel_header()
+        self._update_layout_hint(mode)
+        if fit or mode_changed:
+            if mode in ("stack", "grid", "vertical", "manual"):
+                QTimer.singleShot(0, self.view.fit_window)
+            else:
+                QTimer.singleShot(0, self.view.fit_width)
+        self.panel_list.update_markers(self.project.markers())
+        self._refresh_gate()
+        self._refresh_caption()
+        self._update_export_info()
+
+    # ------------------------------------------------------------------
+    # manual layout
+    # ------------------------------------------------------------------
+    def _snapshot_manual(self) -> dict:
+        return {
+            "manual": {
+                panel.id: list(panel.manual_rect) if panel.manual_rect else None
+                for panel in self.project.panels
+            },
+            "arrows": [asdict(arrow) for arrow in self.project.arrows],
+            "shapes": [asdict(shape) for shape in self.project.shapes],
+            "crops": {
+                panel.id: list(panel.crop) if panel.crop else None
+                for panel in self.project.panels
+            },
+        }
+
+    def _ensure_manual_rects(self) -> None:
+        for index, panel in enumerate(self.project.panels):
+            if panel.manual_rect:
+                continue
+            if index < len(self._rects):
+                rect = self._rects[index]
+                panel.manual_rect = [rect.x, rect.y, rect.w, rect.h]
+            else:
+                width = self.project.layout.canvas_width_mm
+                height = width / max(0.05, panel.aspect)
+                panel.manual_rect = [0.0, 0.0, width, height]
+
+    def _push_undo(self, snapshot: dict) -> None:
+        if not snapshot:
+            return
+        if self._undo_stack and self._undo_stack[-1] == snapshot:
+            return
+        self._undo_stack.append(snapshot)
+        if len(self._undo_stack) > 50:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._update_undo_buttons()
+
+    def _resolve_manual_collisions(self, moved_id: str) -> None:
+        panels = self.project.panels
+        if not panels:
+            return
+        order = [p.id for p in panels if p.id == moved_id] + [
+            p.id for p in panels if p.id != moved_id
+        ]
+        gap = self.project.layout.gap_mm
+        rects = {p.id: list(p.manual_rect) for p in panels if p.manual_rect}
+        if moved_id not in rects:
+            return
+
+        def overlap(a: list[float], b: list[float]) -> bool:
+            return not (
+                a[0] + a[2] <= b[0] + 1e-6
+                or b[0] + b[2] <= a[0] + 1e-6
+                or a[1] + a[3] <= b[1] + 1e-6
+                or b[1] + b[3] <= a[1] + 1e-6
+            )
+
+        for _ in range(60):
+            changed = False
+            for i in range(len(order)):
+                for j in range(i + 1, len(order)):
+                    a = rects.get(order[i])
+                    b = rects.get(order[j])
+                    if a is None or b is None:
+                        continue
+                    if overlap(a, b):
+                        b[1] = a[1] + a[3] + gap
+                        changed = True
+            if not changed:
+                break
+        for panel in panels:
+            if panel.id in rects:
+                panel.manual_rect = rects[panel.id]
+
+    def _manual_moves(self) -> dict[str, tuple[float, float, float, float]]:
+        margin = self.project.layout.margin_mm
+        moves: dict[str, tuple[float, float, float, float]] = {}
+        for item_panel in self.project.panels:
+            if not item_panel.manual_rect:
+                continue
+            item = self.scene.panel_items.get(item_panel.id)
+            if item is None:
+                continue
+            current = (
+                item.pos().x() - margin, item.pos().y() - margin,
+                item.rect.width(), item.rect.height(),
+            )
+            target = tuple(item_panel.manual_rect)
+            if any(abs(a - b) > 0.05 for a, b in zip(current, target)):
+                moves[item_panel.id] = target
+        return moves
+
+    def _on_manual_edit(
+        self, panel_id: str, x: float, y: float, w: float, h: float
+    ) -> None:
+        if not self.composed or self.project.layout.mode != "manual":
+            return
+        panel = next((p for p in self.project.panels if p.id == panel_id), None)
+        if panel is None:
+            return
+        self._ensure_manual_rects()
+        snapshot = self._snapshot_manual()
+        panel.manual_rect = [x, y, w, h]
+        self._resolve_manual_collisions(panel_id)
+        self._push_undo(snapshot)
+
+        moves = self._manual_moves()
+        self._set_dirty(True)
+        if moves:
+            self.view.animate_geometry(
+                moves, 180, done=lambda: self._apply_layout(fit=False)
+            )
+        else:
+            self._apply_layout(fit=False)
+        self.statusBar().showMessage("手动布局已更新，其他图片自动让位", 3000)
+
+    def _crop_panel(self, panel_id: str) -> None:
+        panel = next((p for p in self.project.panels if p.id == panel_id), None)
+        image = self.images.get(panel_id)
+        if panel is None or image is None or image.isNull():
+            return
+        dialog = CropDialog(image, panel.crop, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._apply_crop(panel_id, dialog.crop())
+
+    def _apply_crop(self, panel_id: str, crop: list[float] | None) -> None:
+        panel = next((p for p in self.project.panels if p.id == panel_id), None)
+        if panel is None:
+            return
+        new_crop = list(crop) if crop else None
+        if new_crop == panel.crop:
+            return
+        image = self.images.get(panel_id)
+        snapshot = self._snapshot_manual()
+        panel.crop = new_crop
+        if image is not None and not image.isNull():
+            panel.detected_kind = analyze_image(cropped_image(image, panel.crop_rect))
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+
+        manual_locked = (
+            self.composed
+            and self.project.layout.mode == "manual"
+            and panel.manual_rect
+            and panel.aspect_locked
+        )
+        if manual_locked:
+            self._ensure_manual_rects()
+            x, y, w, _h = panel.manual_rect
+            panel.manual_rect = [x, y, w, w / max(0.05, panel.aspect)]
+            self._resolve_manual_collisions(panel_id)
+            moves = self._manual_moves()
+            if moves:
+                self.view.animate_geometry(
+                    moves, 180, done=lambda: self._apply_layout(fit=False)
+                )
+            else:
+                self._apply_layout(fit=False)
+        else:
+            self._apply_layout(fit=False)
+        self.statusBar().showMessage("已应用裁剪", 3000)
+
+    def _restore_manual(self, snapshot: dict) -> None:
+        manual = snapshot.get("manual", {})
+        crops = snapshot.get("crops", {})
+        for panel in self.project.panels:
+            rect = manual.get(panel.id)
+            panel.manual_rect = list(rect) if rect else None
+            crop = crops.get(panel.id)
+            panel.crop = list(crop) if crop else None
+        arrows = snapshot.get("arrows")
+        if arrows is not None:
+            self.project.arrows = [ArrowSettings(**data) for data in arrows]
+        shapes = snapshot.get("shapes")
+        if shapes is not None:
+            self.project.shapes = [GraphicShape(**data) for data in shapes]
+        self._selected_arrow_id = None
+        self._selected_shape_id = None
+        self.inspector.refresh_arrows(self.project)
+        self.inspector.clear_arrow_selection()
+        self.inspector.clear_shape_selection()
+        self._apply_layout(fit=False)
+
+    def _undo(self) -> None:
+        if not self._undo_stack or self.view._animating:
+            return
+        current = self._snapshot_manual()
+        snapshot = self._undo_stack.pop()
+        self._redo_stack.append(current)
+        self._restore_manual(snapshot)
+        self._set_dirty(True)
+        self._update_undo_buttons()
+        self.statusBar().showMessage("已撤销", 2500)
+
+    def _redo(self) -> None:
+        if not self._redo_stack or self.view._animating:
+            return
+        current = self._snapshot_manual()
+        snapshot = self._redo_stack.pop()
+        self._undo_stack.append(current)
+        self._restore_manual(snapshot)
+        self._set_dirty(True)
+        self._update_undo_buttons()
+        self.statusBar().showMessage("已重做", 2500)
+
+    def _update_undo_buttons(self) -> None:
+        if hasattr(self, "undo_btn"):
+            self.undo_btn.setEnabled(bool(self._undo_stack))
+            self.redo_btn.setEnabled(bool(self._redo_stack))
+
+    def _resync(self) -> None:
+        """Re-render label/border changes without recomputing the layout."""
+        if not self.project.panels or not self._rects:
+            return
+        self._sync_selection = True
+        self.scene.sync(
+            self.project, self.images, self._rects, self.project.layout.margin_mm
+        )
+        self._sync_selection = False
+        self._restore_arrow_selection()
+        self._update_export_info()
+
+    def _update_layout_hint(self, mode: str) -> None:
+        layout = self.project.layout
+        if not self.composed:
+            self.inspector.set_layout_hint(
+                "草稿：点击「自动组图」按当前设置排版；分图图注可留空"
+            )
+            return
+        narrow = ""
+        if self._rects:
+            min_w = min(r.w for r in self._rects)
+            if min_w < 30.0:
+                narrow = f"；有分图仅 {min_w:.0f} mm 宽，可切纵向排列"
+        if layout.mode == "auto":
+            names = {
+                "smart": "横向智能", "vertical": "纵向排列",
+                "grid": "固定网格", "content": "内容感知",
+            }
+            limit = f"（限高 {layout.auto_max_height_mm:.0f} mm）" if mode == "smart" else ""
+            detail = "（主图 + 示意图成组）" if mode == "content" else ""
+            self.inspector.set_layout_hint(
+                f"自动选择：{names.get(mode, mode)}{detail}{limit}{narrow}"
+            )
+        elif layout.mode == "vertical":
+            self.inspector.set_layout_hint(
+                f"纵向排列：每图单独一行，最高 {layout.vertical_max_height_mm:.0f} mm，"
+                "超出则等比缩小并居中"
+            )
+        elif layout.mode == "smart":
+            self.inspector.set_layout_hint(
+                f"横向智能：等高行排列，每行最多 {layout.max_per_row} 张{narrow}"
+            )
+        elif layout.mode == "grid":
+            self.inspector.set_layout_hint("固定网格：单元格等宽，按完整显示或裁切填满")
+        elif layout.mode == "manual":
+            self.inspector.set_layout_hint(
+                "手动布局：拖动图片移动，四角缩放；拖动时自动吸附，松手后其他图让位"
+            )
+
+    def _refresh_gate(self) -> None:
+        n = len(self.project.panels)
+        missing = self.project.missing_caption_count()
+        if n == 0:
+            self.gate_pill.setText("等待导入")
+            self.gate_pill.set_kind("info")
+            self.state_pill.setText("未导入")
+            self.state_pill.set_kind("info")
+            self.auto_btn.setEnabled(False)
+            self.preview_btn.setEnabled(False)
+            self.export_btn.setEnabled(False)
+            self.inspector.set_export_enabled(False)
+            self.auto_btn.setToolTip("请先导入图片")
+            self.preview_btn.setToolTip("请先导入图片")
+            self.export_btn.setToolTip("请先导入图片")
+            return
+
+        if missing:
+            self.gate_pill.setText(f"图注 {n - missing}/{n}（可选）")
+            self.gate_pill.set_kind("info")
+        else:
+            self.gate_pill.setText("图注齐全")
+            self.gate_pill.set_kind("ok")
+
+        self.auto_btn.setEnabled(True)
+        self.auto_btn.setToolTip("按图片纵横比自动排版；未填分图图注会自动跳过")
+        ready = bool(self.composed)
+        self.preview_btn.setEnabled(ready)
+        self.export_btn.setEnabled(ready)
+        self.preview_btn.setToolTip("" if ready else "请先自动组图")
+        self.export_btn.setToolTip("" if ready else "请先自动组图")
+        self.inspector.set_export_enabled(ready)
+        self.state_pill.setText("已组图" if self.composed else "草稿")
+        self.state_pill.set_kind("ok" if self.composed else "warn")
+
+    def _refresh_caption(self) -> None:
+        self.inspector.set_caption_preview(self.project.caption_text())
+
+    def _update_export_info(self) -> None:
+        if not self.project.panels:
+            self.inspector.set_export_info("")
+            return
+        rect = self.scene.content_rect()
+        dpi = self.inspector.export_dpi()
+        px_w = round(rect.width() / 25.4 * dpi)
+        px_h = round(rect.height() / 25.4 * dpi)
+        prefix = "" if self.composed else "草稿布局\n"
+        self.inspector.set_export_info(
+            f"{prefix}图形 {rect.width():.1f} × {rect.height():.1f} mm\n"
+            f"PNG 约 {px_w} × {px_h} px（{dpi} dpi）"
+        )
+
+    def _set_dirty(self, value: bool = True) -> None:
+        self._dirty = value
+        self._update_title()
+
+    def _update_title(self) -> None:
+        name = self.project_path.name if self.project_path else "未命名"
+        star = " *" if self._dirty else ""
+        self.setWindowTitle(f"{name}{star} — Figure Studio")
+
+    # ------------------------------------------------------------------
+    # import
+    # ------------------------------------------------------------------
+    def import_images(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "选择图片", self._last_dir, IMAGE_FILTER
+        )
+        if paths:
+            self._last_dir = str(Path(paths[0]).parent)
+            self._add_paths(paths)
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        images = [p for p in paths if Path(p).suffix.lower() in IMAGE_EXTS]
+        if images:
+            self._add_paths(images)
+
+    def _add_paths(self, paths: list[str]) -> None:
+        added: list[Panel] = []
+        failed: list[str] = []
+        for path in paths:
+            image = load_image(path)
+            if image.isNull():
+                failed.append(Path(path).name)
+                continue
+            panel = Panel(
+                path=str(Path(path).resolve()),
+                width_px=image.width(),
+                height_px=image.height(),
+                detected_kind=analyze_image(image),
+            )
+            self.project.panels.append(panel)
+            self.images[panel.id] = image
+            self.thumbs[panel.id] = make_thumbnail(image)
+            added.append(panel)
+
+        if added:
+            self.composed = False
+            self.project.composed = False
+            self._set_dirty(True)
+            selected = added[-1].id
+            self._refresh_list(selected)
+            self._apply_layout(fit=True)
+            self._select_scene_panel(selected)
+            self.statusBar().showMessage(
+                f"已导入 {len(added)} 张图片；可直接自动组图，填写图注后会生成整图图注",
+                5000,
+            )
+
+        if failed:
+            QMessageBox.warning(
+                self, "部分图片无法读取", "以下文件无法作为图片打开：\n" + "\n".join(failed)
+            )
+
+    # ------------------------------------------------------------------
+    # compose / settings
+    # ------------------------------------------------------------------
+    def auto_compose(self) -> None:
+        if not self.project.panels:
+            return
+        missing = self.project.missing_caption_count()
+
+        # Content-aware layouts read best when the list order is the spatial
+        # reading order (hero pair first, then the chart rows).
+        if self.project.layout.mode in ("auto", "content"):
+            if effective_mode(self.project.panels, self.project.layout) == "content":
+                ordered = content_order(self.project.panels)
+                if [p.id for p in ordered] != [p.id for p in self.project.panels]:
+                    selected = self.inspector.panel.id if self.inspector.panel else None
+                    self.project.panels = ordered
+                    self._refresh_list(selected)
+
+        self.composed = True
+        self.project.composed = True
+        self._apply_layout(fit=True)
+        self._set_dirty(True)
+        message = "已按图片纵横比完成自动组图"
+        if missing:
+            message += f"；{missing} 张图注未填，图注中将跳过"
+        self.statusBar().showMessage(message, 5000)
+
+    def _on_settings(self, section: str) -> None:
+        if section == "layout":
+            if (
+                self.project.layout.mode == "manual"
+                and self.project.panels
+                and not self.composed
+            ):
+                # Entering manual layout is itself a composed layout.  Without
+                # this, a draft (e.g. imported with optional captions) would
+                # ignore the manual mode and its push animation.
+                self.composed = True
+                self.project.composed = True
+            if self.project.layout.mode == "manual" and self._rects:
+                if not any(p.manual_rect for p in self.project.panels):
+                    for panel, rect in zip(self.project.panels, self._rects):
+                        panel.manual_rect = [rect.x, rect.y, rect.w, rect.h]
+            self._apply_layout(fit=False)
+        elif section in ("labels", "border"):
+            self._resync()
+            self.panel_list.update_markers(self.project.markers())
+            self.inspector.refresh_arrows(self.project)
+            self._refresh_caption()
+        elif section == "arrows":
+            self._resync()
+        elif section == "caption":
+            self._refresh_caption()
+        elif section == "panel":
+            if self.inspector.panel is not None:
+                self.panel_list.update_status(
+                    self.inspector.panel.id, self.inspector.panel.has_caption
+                )
+                self.panel_list.update_markers(self.project.markers())
+                self.inspector.refresh_arrows(self.project)
+                self._refresh_gate()
+                self._refresh_caption()
+                self._resync()
+        elif section == "panel_layout":
+            if self.composed:
+                self._apply_layout(fit=False)
+            self._refresh_gate()
+        elif section == "panel_content":
+            if self.composed:
+                self._apply_layout(fit=False)
+            else:
+                self._refresh_caption()
+        elif section == "panel_labels":
+            self._resync()
+            self.panel_list.update_markers(self.project.markers())
+        elif section == "panel_manual":
+            if self.composed and self.project.layout.mode == "manual":
+                self._apply_layout(fit=False)
+        elif section == "shape":
+            self._resync()
+        self._set_dirty(True)
+
+    # ------------------------------------------------------------------
+    # selection
+    # ------------------------------------------------------------------
+    def _on_scene_selection(self) -> None:
+        if self._sync_selection:
+            return
+        panel = None
+        arrow = None
+        shape = None
+        for item in self.scene.selectedItems():
+            if isinstance(item, PanelItem):
+                panel = item.panel
+            elif isinstance(item, ArrowItem):
+                arrow = item.settings
+            elif isinstance(item, GraphicShapeItem):
+                shape = item.settings
+        self._sync_selection = True
+        if shape is not None:
+            self._selected_shape_id = shape.id
+            self._selected_arrow_id = None
+            self.inspector.set_selected_panel(None)
+            self.inspector.clear_arrow_selection()
+            self.inspector.select_shape(shape)
+            self.panel_list.clearSelection()
+        elif arrow is not None:
+            self._selected_shape_id = None
+            self._selected_arrow_id = arrow.id
+            self.inspector.set_selected_panel(None)
+            self.inspector.clear_shape_selection()
+            self.inspector.select_arrow(arrow.id)
+            self.panel_list.clearSelection()
+        else:
+            self._selected_shape_id = None
+            self._selected_arrow_id = None
+            self.inspector.clear_shape_selection()
+            self.inspector.set_selected_panel(panel)
+            self.inspector.clear_arrow_selection()
+            if panel is not None:
+                self.panel_list.select_panel(panel.id)
+            else:
+                self.panel_list.clearSelection()
+        self._sync_selection = False
+        self._update_left_delete()
+
+    def _on_list_selected(self, panel_id: str) -> None:
+        if self._sync_selection:
+            return
+        item = self.scene.panel_items.get(panel_id)
+        if item is None:
+            return
+        self._selected_arrow_id = None
+        self._selected_shape_id = None
+        self._sync_selection = True
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self._sync_selection = False
+        self.inspector.set_selected_panel(item.panel)
+        self.inspector.clear_arrow_selection()
+        self.inspector.clear_shape_selection()
+        self.view.ensureVisible(item, 40, 40)
+        self._update_left_delete()
+
+    def _select_scene_panel(self, panel_id: str) -> None:
+        item = self.scene.panel_items.get(panel_id)
+        if item is None:
+            return
+        self._selected_arrow_id = None
+        self._selected_shape_id = None
+        self._sync_selection = True
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self.panel_list.select_panel(panel_id)
+        self._sync_selection = False
+        self.inspector.set_selected_panel(item.panel)
+        self.inspector.clear_arrow_selection()
+        self.inspector.clear_shape_selection()
+        self.view.ensureVisible(item, 40, 40)
+        self._update_left_delete()
+
+    def _arrow_item(self, arrow_id: str) -> ArrowItem | None:
+        for item in self.scene.arrow_items:
+            if item.settings.id == arrow_id:
+                return item
+        return None
+
+    def _select_scene_arrow(self, arrow_id: str) -> None:
+        item = self._arrow_item(arrow_id)
+        if item is None:
+            return
+        self._selected_arrow_id = arrow_id
+        self._selected_shape_id = None
+        self._sync_selection = True
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self._sync_selection = False
+        self.panel_list.clearSelection()
+        self.inspector.set_selected_panel(None)
+        self.inspector.clear_shape_selection()
+        self.inspector.select_arrow(arrow_id)
+        self._update_left_delete()
+
+    def _select_scene_shape(self, shape_id: str) -> None:
+        item = self.scene.shape_items.get(shape_id)
+        if item is None:
+            return
+        self._selected_shape_id = shape_id
+        self._selected_arrow_id = None
+        self._sync_selection = True
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self._sync_selection = False
+        self.panel_list.clearSelection()
+        self.inspector.set_selected_panel(None)
+        self.inspector.clear_arrow_selection()
+        self.inspector.select_shape(item.settings)
+        self._update_left_delete()
+
+    def _restore_arrow_selection(self) -> None:
+        if not self._selected_arrow_id:
+            return
+        item = self._arrow_item(self._selected_arrow_id)
+        if item is None:
+            self._selected_arrow_id = None
+            return
+        self._sync_selection = True
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self._sync_selection = False
+        self.inspector.clear_shape_selection()
+        self.inspector.select_arrow(self._selected_arrow_id)
+
+    def _on_handle_hint(self, text: str) -> None:
+        if text:
+            self.statusBar().showMessage(text, 0)
+        else:
+            self.statusBar().clearMessage()
+
+    def _update_left_delete(self) -> None:
+        if hasattr(self, "left_delete_btn"):
+            self.left_delete_btn.setEnabled(self.inspector.panel is not None)
+
+    def _remove_selected_panel(self) -> None:
+        if self.inspector.panel is not None:
+            self._remove_panel(self.inspector.panel.id)
+
+    # ------------------------------------------------------------------
+    # reorder / remove
+    # ------------------------------------------------------------------
+    def _on_list_order(self, ids: list[str]) -> None:
+        by_id = {p.id: p for p in self.project.panels}
+        if set(ids) != set(by_id):
+            return
+        self.project.panels = [by_id[i] for i in ids]
+        self._apply_layout(fit=False)
+        self.inspector.refresh_arrows(self.project)
+        self._set_dirty(True)
+        self.statusBar().showMessage("顺序已更新", 2500)
+
+    def _on_canvas_swap(self, id_a: str, id_b: str) -> None:
+        panels = self.project.panels
+        index = {p.id: i for i, p in enumerate(panels)}
+        if id_a not in index or id_b not in index:
+            return
+        ia, ib = index[id_a], index[id_b]
+        panels[ia], panels[ib] = panels[ib], panels[ia]
+        selected = self.inspector.panel.id if self.inspector.panel else None
+        self._apply_layout(fit=False)
+        self._refresh_list(selected)
+        if selected:
+            self._select_scene_panel(selected)
+        self._set_dirty(True)
+        self.statusBar().showMessage("已交换两张图片的位置", 2500)
+
+    def _add_arrow(self, from_id: str, to_id: str) -> None:
+        self._create_arrow(from_id, to_id, "auto", "auto")
+
+    def _connect_arrow(
+        self, from_id: str, to_id: str, from_side: str, to_side: str
+    ) -> None:
+        self._create_arrow(from_id, to_id, from_side, to_side)
+
+    def _create_arrow(
+        self, from_id: str, to_id: str, from_side: str, to_side: str
+    ) -> None:
+        if not from_id or not to_id or from_id == to_id:
+            return
+        for arrow in self.project.arrows:
+            if arrow.from_panel == from_id and arrow.to_panel == to_id:
+                self._selected_arrow_id = arrow.id
+                self.inspector.refresh_arrows(
+                    self.project, select_arrow_id=arrow.id
+                )
+                self._select_scene_arrow(arrow.id)
+                self.statusBar().showMessage("这两张图之间已经有箭头了", 3000)
+                return
+        snapshot = self._snapshot_manual()
+        arrow = ArrowSettings(
+            from_panel=from_id, to_panel=to_id,
+            from_side=from_side, to_side=to_side,
+        )
+        self.project.arrows.append(arrow)
+        self._push_undo(snapshot)
+        self._selected_arrow_id = arrow.id
+        self.inspector.refresh_arrows(self.project, select_arrow_id=arrow.id)
+        if self._rects:
+            self._resync()
+        else:
+            self._apply_layout(fit=False)
+        self._select_scene_arrow(arrow.id)
+        self._set_dirty(True)
+        self.statusBar().showMessage("已添加箭头，可拖动圆点或双击线条修改", 4000)
+
+    def _edit_arrow_label(self, arrow_id: str) -> None:
+        item = self._arrow_item(arrow_id)
+        if item is None:
+            return
+        arrow = item.settings
+        if self._inline_editor is not None:
+            self._inline_editor.deleteLater()
+            self._inline_editor = None
+
+        editor = _InlineEdit(self.view.viewport())
+        font = QFont("Times New Roman")
+        font.setPointSizeF(max(5.0, arrow.label_font_size_pt))
+        font.setBold(arrow.label_bold)
+        font.setItalic(arrow.label_italic)
+        editor.setFont(font)
+        editor.setText(arrow.label)
+        editor.setPlaceholderText("箭头文字")
+        editor.setStyleSheet(
+            "QLineEdit { background: #FFFFFF; border: 1.5px solid #0071E3;"
+            f" border-radius: 5px; padding: 2px 5px; color: {arrow.label_color}; }}"
+        )
+        width = max(90, min(360, editor.fontMetrics().horizontalAdvance(arrow.label) + 46))
+        editor.setFixedSize(width, 30)
+
+        has_label = item._has_label
+        anchor = item._label_box.center() if has_label else item._path.pointAtPercent(0.5)
+        point = self.view.mapFromScene(anchor)
+        editor.move(
+            max(4, point.x() - width // 2),
+            max(4, point.y() - (15 if has_label else 30)),
+        )
+        editor.selectAll()
+        editor.show()
+        editor.setFocus()
+        self._inline_editor = editor
+        done = [False]
+
+        def finish(commit: bool) -> None:
+            if done[0]:
+                return
+            done[0] = True
+            if commit:
+                snapshot = self._snapshot_manual()
+                arrow.label = editor.text().strip()
+                self._push_undo(snapshot)
+                self._set_dirty(True)
+            editor.hide()
+            editor.deleteLater()
+            self._inline_editor = None
+            self.view.setFocus()
+            if commit:
+                self._resync()
+                self.inspector.select_arrow(arrow_id)
+                self._restore_arrow_selection()
+
+        editor.editingFinished.connect(lambda: finish(True))
+        editor.cancelled.connect(lambda: finish(False))
+
+    def _on_arrow_anchor(
+        self, arrow_id: str, endpoint: str, side: str, t: float
+    ) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        old_side = arrow.from_side if endpoint == "from" else arrow.to_side
+        old_t = arrow.from_t if endpoint == "from" else arrow.to_t
+        if old_side == side and abs(old_t - t) < 1e-6:
+            return
+        snapshot = self._snapshot_manual()
+        if endpoint == "from":
+            arrow.from_side = side
+            arrow.from_t = max(0.0, min(1.0, float(t)))
+        else:
+            arrow.to_side = side
+            arrow.to_t = max(0.0, min(1.0, float(t)))
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self.inspector.refresh_arrows(self.project, select_arrow_id=arrow_id)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage("箭头锚点已更新", 3000)
+
+    def add_graphic_arrow(self, kind: str) -> None:
+        if not self.project.panels:
+            self.statusBar().showMessage("请先导入图片，再添加图形形状", 3000)
+            return
+        if kind not in SHAPE_LABELS:
+            kind = "block"
+        if kind in ("bent", "curved", "cycle"):
+            width, height = 22.0, 22.0
+        elif kind in ("bracket", "brace"):
+            width, height = 11.0, 26.0
+        elif kind in ("ellipse", "cylinder", "document"):
+            width, height = 22.0, 24.0
+        elif kind in ("rect", "round_rect", "triangle", "diamond", "hexagon", "parallelogram"):
+            width, height = 24.0, 17.0
+        else:
+            width, height = 30.0, 14.0
+        center = self.view.mapToScene(self.view.viewport().rect().center())
+        margin = self.project.layout.margin_mm
+        x = center.x() - margin - width / 2
+        y = center.y() - margin - height / 2
+        cascade = (len(self.project.shapes) % 6) * 4.0
+        x += cascade
+        y += cascade
+        x = max(0.0, min(self.project.layout.canvas_width_mm - width, x))
+        y = max(0.0, y)
+        shape = GraphicShape(
+            kind=kind, x=round(x, 1), y=round(y, 1),
+            w=width, h=height,
+            label_color="#FFFFFF",
+        )
+        snapshot = self._snapshot_manual()
+        self.project.shapes.append(shape)
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_shape(shape.id)
+        self.statusBar().showMessage("已添加图形形状，可拖动、缩放和旋转", 4000)
+
+    def _on_shape_geometry(
+        self, shape_id: str, x: float, y: float, w: float, h: float, rotation: float
+    ) -> None:
+        shape = next((s for s in self.project.shapes if s.id == shape_id), None)
+        if shape is None:
+            return
+        old = (shape.x, shape.y, shape.w, shape.h, shape.rotation)
+        new = (x, y, w, h, rotation)
+        if all(abs(a - b) < 1e-6 for a, b in zip(old, new)):
+            return
+        snapshot = self._snapshot_manual()
+        shape.x, shape.y, shape.w, shape.h, shape.rotation = new
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_shape(shape_id)
+        self.statusBar().showMessage("图形形状已更新", 2500)
+
+    def _remove_shape(self, shape_id: str) -> None:
+        shape = next((s for s in self.project.shapes if s.id == shape_id), None)
+        if shape is None:
+            return
+        snapshot = self._snapshot_manual()
+        self.project.shapes = [s for s in self.project.shapes if s.id != shape_id]
+        self._push_undo(snapshot)
+        self._selected_shape_id = None
+        self._sync_selection = True
+        self.scene.clearSelection()
+        self._sync_selection = False
+        self.inspector.clear_shape_selection()
+        self._set_dirty(True)
+        self._resync()
+        self.statusBar().showMessage("已删除图形形状", 2500)
+
+    def _remove_arrow(self, arrow_id: str) -> None:
+        selected = self._selected_arrow_id == arrow_id
+        snapshot = self._snapshot_manual()
+        self.project.arrows = [a for a in self.project.arrows if a.id != arrow_id]
+        self._push_undo(snapshot)
+        if selected:
+            self._selected_arrow_id = None
+            self._sync_selection = True
+            self.scene.clearSelection()
+            self._sync_selection = False
+        self.inspector.refresh_arrows(self.project)
+        if selected:
+            self.inspector.clear_arrow_selection()
+        if self._rects:
+            self._resync()
+        self._set_dirty(True)
+        self.statusBar().showMessage("已删除箭头", 3000)
+
+    def _remove_panel(self, panel_id: str) -> None:
+        panel = next((p for p in self.project.panels if p.id == panel_id), None)
+        if panel is None:
+            return
+        answer = QMessageBox.question(
+            self, "移除图片",
+            "移除这张图片及其图注？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.project.panels = [p for p in self.project.panels if p.id != panel_id]
+        self.images.pop(panel_id, None)
+        self.thumbs.pop(panel_id, None)
+        self.project.arrows = [
+            a for a in self.project.arrows
+            if a.from_panel != panel_id and a.to_panel != panel_id
+        ]
+        if self._selected_arrow_id not in {a.id for a in self.project.arrows}:
+            self._selected_arrow_id = None
+            self.inspector.clear_arrow_selection()
+        if not self.project.panels:
+            self.composed = False
+        self.project.composed = bool(self.composed)
+        self.inspector.set_selected_panel(None)
+        self._apply_layout(fit=False)
+        self._refresh_list()
+        self._set_dirty(True)
+        self.statusBar().showMessage("已移除图片", 3000)
+
+    # ------------------------------------------------------------------
+    # preview / export
+    # ------------------------------------------------------------------
+    def open_preview(self) -> None:
+        if not self.composed:
+            return
+        rect = self.scene.content_rect()
+        total = len(self.project.panels)
+        filled = total - self.project.missing_caption_count()
+        info = (
+            f"{rect.width():.1f} × {rect.height():.1f} mm · "
+            f"{self.inspector.export_dpi()} dpi · 图注 {filled}/{total}"
+        )
+        dialog = PreviewDialog(
+            self.scene, self.project.caption_text(), info, self
+        )
+        dialog.exportRequested.connect(lambda kind: self._do_export(kind, dialog))
+        dialog.copyRequested.connect(self.copy_caption)
+        dialog.exec()
+        if self.inspector.panel is not None:
+            self._select_scene_panel(self.inspector.panel.id)
+
+    def _show_export_menu(self) -> None:
+        if not self.composed:
+            return
+        menu = QMenu(self)
+        png = menu.addAction("导出 PNG…")
+        pdf = menu.addAction("导出 PDF…")
+        menu.addSeparator()
+        copy = menu.addAction("复制图注")
+        copy.setEnabled(bool(self.project.caption_text().strip()))
+        png.triggered.connect(self.export_png)
+        pdf.triggered.connect(self.export_pdf)
+        copy.triggered.connect(self.copy_caption)
+        point = self.export_btn.mapToGlobal(QPoint(0, self.export_btn.height() + 4))
+        menu.exec(point)
+
+    def _on_inspector_export(self, kind: str) -> None:
+        if kind == "caption":
+            self.copy_caption()
+            return
+        self._do_export(kind, self)
+
+    def _do_export(self, kind: str, parent=None) -> None:
+        if not self.composed:
+            return
+        if kind == "png":
+            self.export_png(parent)
+        else:
+            self.export_pdf(parent)
+
+    def _default_export_path(self, suffix: str) -> str:
+        stem = self.project_path.stem if self.project_path else "figure"
+        base = self.project_path.parent if self.project_path else Path(self._last_dir)
+        return str(base / f"{stem}{suffix}")
+
+    def export_png(self, parent=None) -> None:
+        if not self.composed:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 PNG", self._default_export_path(".png"), "PNG 图片 (*.png)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        try:
+            exporter.export_png(
+                self.scene, path,
+                dpi=self.inspector.export_dpi(),
+                transparent=self.inspector.export_transparent(),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.statusBar().showMessage(f"已导出 {Path(path).name}", 6000)
+
+    def export_pdf(self, parent=None) -> None:
+        if not self.composed:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 PDF", self._default_export_path(".pdf"), "PDF 文件 (*.pdf)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        try:
+            exporter.export_pdf(
+                self.scene, path, dpi=self.inspector.export_dpi()
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.statusBar().showMessage(f"已导出 {Path(path).name}", 6000)
+
+    def copy_caption(self) -> None:
+        text = self.project.caption_text()
+        if not text.strip():
+            self.statusBar().showMessage(
+                "当前没有可复制的图注（分图图注为空时不会生成）", 4000
+            )
+            return
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage("图注已复制到剪贴板", 4000)
+
+    # ------------------------------------------------------------------
+    # project files
+    # ------------------------------------------------------------------
+    def _confirm_discard(self) -> bool:
+        if not self._dirty:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("未保存的更改")
+        box.setText("当前组图工程已修改，是否保存？")
+        box.setIcon(QMessageBox.Warning)
+        box.setStandardButtons(
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
+        )
+        result = box.exec()
+        if result == QMessageBox.Save:
+            return self.save_project()
+        if result == QMessageBox.Cancel:
+            return False
+        return True
+
+    def new_project(self) -> None:
+        if not self._confirm_discard():
+            return
+        self.project = Project()
+        self.images.clear()
+        self.thumbs.clear()
+        self._selected_arrow_id = None
+        self._selected_shape_id = None
+        self.composed = False
+        self._rects = []
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._update_undo_buttons()
+        self._manual_canvas_width = None
+        self.project_path = None
+        self.inspector.bind(self.project)
+        self.inspector.set_selected_panel(None)
+        self.inspector.clear_shape_selection()
+        self.scene.clear_panels()
+        self._refresh_all(fit=True)
+        self._set_dirty(False)
+        self.statusBar().showMessage("已新建工程", 3000)
+
+    def open_project(self) -> None:
+        if not self._confirm_discard():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开工程", self._last_dir, "组图工程 (*.figureproj);;所有文件 (*)"
+        )
+        if path:
+            self.load_project_file(path)
+
+    def load_project_file(self, path: str | Path) -> bool:
+        try:
+            project = project_io.load_project(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "无法打开工程", str(exc))
+            return False
+
+        images: dict[str, QImage] = {}
+        thumbs: dict[str, QImage] = {}
+        missing = 0
+        for panel in project.panels:
+            image = load_image(panel.path)
+            if image.isNull():
+                missing += 1
+                image = placeholder_image()
+            else:
+                panel.width_px = image.width()
+                panel.height_px = image.height()
+            panel.detected_kind = analyze_image(
+                cropped_image(image, panel.crop_rect)
+            )
+            images[panel.id] = image
+            thumbs[panel.id] = make_thumbnail(image)
+
+        self.project = project
+        self.images = images
+        self.thumbs = thumbs
+        self._selected_arrow_id = None
+        self._selected_shape_id = None
+        self.composed = bool(project.composed)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._update_undo_buttons()
+        self._manual_canvas_width = None
+        self.project_path = Path(path)
+        self._last_dir = str(Path(path).parent)
+        self.inspector.bind(self.project)
+        self.inspector.set_selected_panel(None)
+        self.inspector.clear_shape_selection()
+        self.scene.clear_panels()
+        self._refresh_list()
+        self._apply_layout(fit=True)
+        self._set_dirty(False)
+        self._update_title()
+        self.statusBar().showMessage(f"已打开 {Path(path).name}", 5000)
+        if missing:
+            QMessageBox.warning(
+                self, "部分图片缺失",
+                f"有 {missing} 张图片无法找到或读取，已用占位图代替。",
+            )
+        return True
+
+    def save_project(self) -> bool:
+        if self.project_path is None:
+            return self.save_project_as()
+        return self._write_project(self.project_path)
+
+    def save_project_as(self) -> bool:
+        default = str(
+            (self.project_path.with_suffix(".figureproj"))
+            if self.project_path
+            else (Path(self._last_dir) / "未命名.figureproj")
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "保存工程", default, "组图工程 (*.figureproj)"
+        )
+        if not path:
+            return False
+        if not path.lower().endswith(".figureproj"):
+            path += ".figureproj"
+        return self._write_project(Path(path))
+
+    def _write_project(self, path: Path) -> bool:
+        self.project.composed = bool(self.composed)
+        try:
+            project_io.save_project(self.project, path)
+        except Exception as exc:
+            QMessageBox.critical(self, "保存失败", str(exc))
+            return False
+        self.project_path = path
+        self._last_dir = str(path.parent)
+        self._set_dirty(False)
+        self.statusBar().showMessage(f"已保存 {path.name}", 5000)
+        return True
+
+    # ------------------------------------------------------------------
+    # misc
+    # ------------------------------------------------------------------
+    def _help(self) -> None:
+        HelpDialog(self).exec()
+
+    def _about(self) -> None:
+        AboutDialog(self).exec()
+
+    def dragEnterEvent(self, event) -> None:
+        urls = event.mimeData().urls()
+        if any(u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in IMAGE_EXTS for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        paths = [
+            u.toLocalFile() for u in event.mimeData().urls()
+            if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in IMAGE_EXTS
+        ]
+        if paths:
+            self._add_paths(paths)
+            event.acceptProposedAction()
+
+    def closeEvent(self, event) -> None:
+        if self._confirm_discard():
+            event.accept()
+        else:
+            event.ignore()

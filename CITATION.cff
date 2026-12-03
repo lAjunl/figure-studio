@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Figure Studio in your work, please cite it as below."
+title: "Figure Studio"
+abstract: >-
+  A Windows desktop tool for composing scientific multi-panel figures:
+  content-aware layout, panel labels, borders, arrows, graphic annotations,
+  optional journal captions, and PNG/PDF export.
+authors:
+  - name: "lAjunl"
+    website: "https://github.com/lAjunl"
+version: "1.0.0"
+date-released: "2026-12-04"
+license: MIT
+repository-code: "https://github.com/lAjunl/figure-studio"
+url: "https://github.com/lAjunl/figure-studio"
+type: software
+keywords:
+  - scientific figures
+  - multi-panel figures
+  - figure layout
+  - research software
+  - PySide6
+  - Qt
