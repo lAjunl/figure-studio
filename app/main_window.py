@@ -1,7 +1,8 @@
 """Main window for Figure Studio."""
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+import time
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
@@ -17,7 +18,7 @@ from . import exporter, project_io, theme
 from .canvas import ArrowItem, FigureScene, FigureView, GraphicShapeItem, PanelItem
 from .content import analyze_image
 from .crop_dialog import CropDialog
-from .graphic_arrows import SHAPE_LABELS
+from .graphic_arrows import SHAPE_LABELS, annotation_font
 from .help_dialog import AboutDialog, HelpDialog, open_url
 from .inspector import Inspector
 from .layout import content_order, effective_mode, layout_panels
@@ -98,13 +99,23 @@ class MainWindow(QMainWindow):
         self._inline_editor: _InlineEdit | None = None
         self._undo_stack: list[dict] = []
         self._redo_stack: list[dict] = []
+        self._pending_undo_snapshot: dict | None = None
+        self._pending_undo_tag = ""
+        self._last_undo_tag = ""
+        self._last_undo_time = 0.0
         self._manual_canvas_width: float | None = None
         self._last_dir = str(Path.home())
 
         self.setWindowTitle("未命名 — Figure Studio")
         self.setWindowIcon(theme.app_icon())
-        self.resize(1440, 920)
-        self.setMinimumSize(1180, 760)
+        avail_w, avail_h = theme.available_size()
+        min_w = min(960, max(640, avail_w - 40))
+        min_h = min(600, max(480, avail_h - 80))
+        self.setMinimumSize(min_w, min_h)
+        self.resize(
+            max(min_w, min(1440, avail_w - 80)),
+            max(min_h, min(920, avail_h - 100)),
+        )
         self.setAcceptDrops(True)
 
         self.scene = FigureScene(self)
@@ -116,6 +127,7 @@ class MainWindow(QMainWindow):
         self.inspector.bind(self.project)
         self._connect()
         self._refresh_all(fit=True)
+        self._apply_compact_layout()
 
     # ------------------------------------------------------------------
     # UI construction
@@ -292,6 +304,7 @@ class MainWindow(QMainWindow):
             "导入后可直接自动组图；分图图注可选，填了才会生成"
         )
         subtitle.setAlignment(Qt.AlignCenter)
+        subtitle.setWordWrap(True)
         subtitle.setObjectName("Hint")
         subtitle.setStyleSheet("font-size: 9.5pt; color: #86868B;")
         inner.addWidget(subtitle)
@@ -394,6 +407,7 @@ class MainWindow(QMainWindow):
         self.inspector.shapeDeleteRequested.connect(self._remove_shape)
         self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{round(z * 100)}%"))
 
+        self.inspector.settingsWillChange.connect(self._on_settings_will_change)
         self.inspector.settingsChanged.connect(self._on_settings)
         self.inspector.removePanelRequested.connect(self._remove_panel)
         self.inspector.exportRequested.connect(self._on_inspector_export)
@@ -483,18 +497,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # manual layout
     # ------------------------------------------------------------------
-    def _snapshot_manual(self) -> dict:
+    def _snapshot_state(self) -> dict:
+        """Capture every mutable part of the project, including images."""
         return {
-            "manual": {
-                panel.id: list(panel.manual_rect) if panel.manual_rect else None
-                for panel in self.project.panels
-            },
-            "arrows": [asdict(arrow) for arrow in self.project.arrows],
-            "shapes": [asdict(shape) for shape in self.project.shapes],
-            "crops": {
-                panel.id: list(panel.crop) if panel.crop else None
-                for panel in self.project.panels
-            },
+            "project": self.project.to_dict(),
+            "composed": bool(self.composed),
+            "images": dict(self.images),
+            "thumbs": dict(self.thumbs),
         }
 
     def _ensure_manual_rects(self) -> None:
@@ -509,15 +518,36 @@ class MainWindow(QMainWindow):
                 height = width / max(0.05, panel.aspect)
                 panel.manual_rect = [0.0, 0.0, width, height]
 
-    def _push_undo(self, snapshot: dict) -> None:
+    def _push_undo(
+        self,
+        snapshot: dict,
+        tag: str | None = None,
+        coalesce: bool = False,
+    ) -> None:
         if not snapshot:
             return
-        if self._undo_stack and self._undo_stack[-1] == snapshot:
+        if (
+            snapshot.get("project") == self.project.to_dict()
+            and bool(snapshot.get("composed")) == bool(self.composed)
+        ):
+            return
+        now = time.monotonic()
+        if (
+            coalesce
+            and tag
+            and tag == self._last_undo_tag
+            and now - self._last_undo_time < 0.8
+        ):
+            self._last_undo_time = now
+            self._redo_stack.clear()
+            self._update_undo_buttons()
             return
         self._undo_stack.append(snapshot)
         if len(self._undo_stack) > 50:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
+        self._last_undo_tag = tag or ""
+        self._last_undo_time = now
         self._update_undo_buttons()
 
     def _resolve_manual_collisions(self, moved_id: str) -> None:
@@ -584,7 +614,7 @@ class MainWindow(QMainWindow):
         if panel is None:
             return
         self._ensure_manual_rects()
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         panel.manual_rect = [x, y, w, h]
         self._resolve_manual_collisions(panel_id)
         self._push_undo(snapshot)
@@ -617,7 +647,7 @@ class MainWindow(QMainWindow):
         if new_crop == panel.crop:
             return
         image = self.images.get(panel_id)
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         panel.crop = new_crop
         if image is not None and not image.isNull():
             panel.detected_kind = analyze_image(cropped_image(image, panel.crop_rect))
@@ -646,34 +676,40 @@ class MainWindow(QMainWindow):
             self._apply_layout(fit=False)
         self.statusBar().showMessage("已应用裁剪", 3000)
 
-    def _restore_manual(self, snapshot: dict) -> None:
-        manual = snapshot.get("manual", {})
-        crops = snapshot.get("crops", {})
-        for panel in self.project.panels:
-            rect = manual.get(panel.id)
-            panel.manual_rect = list(rect) if rect else None
-            crop = crops.get(panel.id)
-            panel.crop = list(crop) if crop else None
-        arrows = snapshot.get("arrows")
-        if arrows is not None:
-            self.project.arrows = [ArrowSettings(**data) for data in arrows]
-        shapes = snapshot.get("shapes")
-        if shapes is not None:
-            self.project.shapes = [GraphicShape(**data) for data in shapes]
+    def _restore_state(self, snapshot: dict) -> None:
+        if self._inline_editor is not None:
+            self._inline_editor.deleteLater()
+            self._inline_editor = None
+        self.project = Project.from_dict(snapshot.get("project", {}))
+        self.composed = bool(snapshot.get("composed", self.project.composed))
+        self.project.composed = self.composed
+        self.images = dict(snapshot.get("images", {}))
+        self.thumbs = dict(snapshot.get("thumbs", {}))
         self._selected_arrow_id = None
         self._selected_shape_id = None
-        self.inspector.refresh_arrows(self.project)
+        self._pending_undo_snapshot = None
+        self._pending_undo_tag = ""
+        self.inspector.bind(self.project)
+        self.inspector.set_selected_panel(None)
         self.inspector.clear_arrow_selection()
         self.inspector.clear_shape_selection()
+        self.scene.clear_panels()
+        self._refresh_list()
         self._apply_layout(fit=False)
+        self._refresh_caption()
+        self._update_export_info()
+        self._refresh_gate()
+        self._update_title()
 
     def _undo(self) -> None:
         if not self._undo_stack or self.view._animating:
             return
-        current = self._snapshot_manual()
+        current = self._snapshot_state()
         snapshot = self._undo_stack.pop()
         self._redo_stack.append(current)
-        self._restore_manual(snapshot)
+        self._restore_state(snapshot)
+        self._last_undo_tag = ""
+        self._last_undo_time = 0.0
         self._set_dirty(True)
         self._update_undo_buttons()
         self.statusBar().showMessage("已撤销", 2500)
@@ -681,10 +717,12 @@ class MainWindow(QMainWindow):
     def _redo(self) -> None:
         if not self._redo_stack or self.view._animating:
             return
-        current = self._snapshot_manual()
+        current = self._snapshot_state()
         snapshot = self._redo_stack.pop()
         self._undo_stack.append(current)
-        self._restore_manual(snapshot)
+        self._restore_state(snapshot)
+        self._last_undo_tag = ""
+        self._last_undo_time = 0.0
         self._set_dirty(True)
         self._update_undo_buttons()
         self.statusBar().showMessage("已重做", 2500)
@@ -824,6 +862,7 @@ class MainWindow(QMainWindow):
     def _add_paths(self, paths: list[str]) -> None:
         added: list[Panel] = []
         failed: list[str] = []
+        snapshot = self._snapshot_state()
         for path in paths:
             image = load_image(path)
             if image.isNull():
@@ -841,6 +880,7 @@ class MainWindow(QMainWindow):
             added.append(panel)
 
         if added:
+            self._push_undo(snapshot)
             self.composed = False
             self.project.composed = False
             self._set_dirty(True)
@@ -864,6 +904,7 @@ class MainWindow(QMainWindow):
     def auto_compose(self) -> None:
         if not self.project.panels:
             return
+        snapshot = self._snapshot_state()
         missing = self.project.missing_caption_count()
 
         # Content-aware layouts read best when the list order is the spatial
@@ -878,12 +919,26 @@ class MainWindow(QMainWindow):
 
         self.composed = True
         self.project.composed = True
+        self._push_undo(snapshot)
         self._apply_layout(fit=True)
         self._set_dirty(True)
         message = "已按图片纵横比完成自动组图"
         if missing:
             message += f"；{missing} 张图注未填，图注中将跳过"
         self.statusBar().showMessage(message, 5000)
+
+    def _on_settings_will_change(self, section: str) -> None:
+        if self._pending_undo_snapshot is not None:
+            return
+        ident = ""
+        if section == "shape" and self.inspector.shape is not None:
+            ident = self.inspector.shape.id
+        elif section == "arrows" and self.inspector.arrow is not None:
+            ident = self.inspector.arrow.id
+        elif section.startswith("panel") and self.inspector.panel is not None:
+            ident = self.inspector.panel.id
+        self._pending_undo_snapshot = self._snapshot_state()
+        self._pending_undo_tag = f"{section}:{ident}" if ident else section
 
     def _on_settings(self, section: str) -> None:
         if section == "layout":
@@ -938,6 +993,12 @@ class MainWindow(QMainWindow):
                 self._apply_layout(fit=False)
         elif section == "shape":
             self._resync()
+        snapshot = self._pending_undo_snapshot
+        tag = self._pending_undo_tag
+        self._pending_undo_snapshot = None
+        self._pending_undo_tag = ""
+        if snapshot is not None:
+            self._push_undo(snapshot, tag=f"settings:{tag or section}", coalesce=True)
         self._set_dirty(True)
 
     # ------------------------------------------------------------------
@@ -962,20 +1023,20 @@ class MainWindow(QMainWindow):
             self._selected_arrow_id = None
             self.inspector.set_selected_panel(None)
             self.inspector.clear_arrow_selection()
-            self.inspector.select_shape(shape)
+            self.inspector.select_shape(shape, reveal=True)
             self.panel_list.clearSelection()
         elif arrow is not None:
             self._selected_shape_id = None
             self._selected_arrow_id = arrow.id
             self.inspector.set_selected_panel(None)
             self.inspector.clear_shape_selection()
-            self.inspector.select_arrow(arrow.id)
+            self.inspector.select_arrow(arrow.id, reveal=True)
             self.panel_list.clearSelection()
         else:
             self._selected_shape_id = None
             self._selected_arrow_id = None
             self.inspector.clear_shape_selection()
-            self.inspector.set_selected_panel(panel)
+            self.inspector.set_selected_panel(panel, reveal=panel is not None)
             self.inspector.clear_arrow_selection()
             if panel is not None:
                 self.panel_list.select_panel(panel.id)
@@ -996,7 +1057,7 @@ class MainWindow(QMainWindow):
         self.scene.clearSelection()
         item.setSelected(True)
         self._sync_selection = False
-        self.inspector.set_selected_panel(item.panel)
+        self.inspector.set_selected_panel(item.panel, reveal=True)
         self.inspector.clear_arrow_selection()
         self.inspector.clear_shape_selection()
         self.view.ensureVisible(item, 40, 40)
@@ -1013,7 +1074,7 @@ class MainWindow(QMainWindow):
         item.setSelected(True)
         self.panel_list.select_panel(panel_id)
         self._sync_selection = False
-        self.inspector.set_selected_panel(item.panel)
+        self.inspector.set_selected_panel(item.panel, reveal=True)
         self.inspector.clear_arrow_selection()
         self.inspector.clear_shape_selection()
         self.view.ensureVisible(item, 40, 40)
@@ -1038,7 +1099,7 @@ class MainWindow(QMainWindow):
         self.panel_list.clearSelection()
         self.inspector.set_selected_panel(None)
         self.inspector.clear_shape_selection()
-        self.inspector.select_arrow(arrow_id)
+        self.inspector.select_arrow(arrow_id, reveal=True)
         self._update_left_delete()
 
     def _select_scene_shape(self, shape_id: str) -> None:
@@ -1054,7 +1115,7 @@ class MainWindow(QMainWindow):
         self.panel_list.clearSelection()
         self.inspector.set_selected_panel(None)
         self.inspector.clear_arrow_selection()
-        self.inspector.select_shape(item.settings)
+        self.inspector.select_shape(item.settings, reveal=True)
         self._update_left_delete()
 
     def _restore_arrow_selection(self) -> None:
@@ -1092,7 +1153,9 @@ class MainWindow(QMainWindow):
         by_id = {p.id: p for p in self.project.panels}
         if set(ids) != set(by_id):
             return
+        snapshot = self._snapshot_state()
         self.project.panels = [by_id[i] for i in ids]
+        self._push_undo(snapshot)
         self._apply_layout(fit=False)
         self.inspector.refresh_arrows(self.project)
         self._set_dirty(True)
@@ -1104,7 +1167,9 @@ class MainWindow(QMainWindow):
         if id_a not in index or id_b not in index:
             return
         ia, ib = index[id_a], index[id_b]
+        snapshot = self._snapshot_state()
         panels[ia], panels[ib] = panels[ib], panels[ia]
+        self._push_undo(snapshot)
         selected = self.inspector.panel.id if self.inspector.panel else None
         self._apply_layout(fit=False)
         self._refresh_list(selected)
@@ -1135,7 +1200,7 @@ class MainWindow(QMainWindow):
                 self._select_scene_arrow(arrow.id)
                 self.statusBar().showMessage("这两张图之间已经有箭头了", 3000)
                 return
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         arrow = ArrowSettings(
             from_panel=from_id, to_panel=to_id,
             from_side=from_side, to_side=to_side,
@@ -1162,7 +1227,9 @@ class MainWindow(QMainWindow):
             self._inline_editor = None
 
         editor = _InlineEdit(self.view.viewport())
-        font = QFont("Times New Roman")
+        font = annotation_font(
+            getattr(arrow, "label_font_family", "Times New Roman")
+        )
         font.setPointSizeF(max(5.0, arrow.label_font_size_pt))
         font.setBold(arrow.label_bold)
         font.setItalic(arrow.label_italic)
@@ -1194,7 +1261,7 @@ class MainWindow(QMainWindow):
                 return
             done[0] = True
             if commit:
-                snapshot = self._snapshot_manual()
+                snapshot = self._snapshot_state()
                 arrow.label = editor.text().strip()
                 self._push_undo(snapshot)
                 self._set_dirty(True)
@@ -1220,7 +1287,7 @@ class MainWindow(QMainWindow):
         old_t = arrow.from_t if endpoint == "from" else arrow.to_t
         if old_side == side and abs(old_t - t) < 1e-6:
             return
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         if endpoint == "from":
             arrow.from_side = side
             arrow.from_t = max(0.0, min(1.0, float(t)))
@@ -1264,7 +1331,7 @@ class MainWindow(QMainWindow):
             w=width, h=height,
             label_color="#FFFFFF",
         )
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         self.project.shapes.append(shape)
         self._push_undo(snapshot)
         self._set_dirty(True)
@@ -1282,7 +1349,7 @@ class MainWindow(QMainWindow):
         new = (x, y, w, h, rotation)
         if all(abs(a - b) < 1e-6 for a, b in zip(old, new)):
             return
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         shape.x, shape.y, shape.w, shape.h, shape.rotation = new
         self._push_undo(snapshot)
         self._set_dirty(True)
@@ -1294,7 +1361,7 @@ class MainWindow(QMainWindow):
         shape = next((s for s in self.project.shapes if s.id == shape_id), None)
         if shape is None:
             return
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         self.project.shapes = [s for s in self.project.shapes if s.id != shape_id]
         self._push_undo(snapshot)
         self._selected_shape_id = None
@@ -1308,7 +1375,7 @@ class MainWindow(QMainWindow):
 
     def _remove_arrow(self, arrow_id: str) -> None:
         selected = self._selected_arrow_id == arrow_id
-        snapshot = self._snapshot_manual()
+        snapshot = self._snapshot_state()
         self.project.arrows = [a for a in self.project.arrows if a.id != arrow_id]
         self._push_undo(snapshot)
         if selected:
@@ -1336,6 +1403,7 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.Yes:
             return
+        snapshot = self._snapshot_state()
         self.project.panels = [p for p in self.project.panels if p.id != panel_id]
         self.images.pop(panel_id, None)
         self.thumbs.pop(panel_id, None)
@@ -1349,6 +1417,7 @@ class MainWindow(QMainWindow):
         if not self.project.panels:
             self.composed = False
         self.project.composed = bool(self.composed)
+        self._push_undo(snapshot)
         self.inspector.set_selected_panel(None)
         self._apply_layout(fit=False)
         self._refresh_list()
@@ -1601,6 +1670,24 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # misc
     # ------------------------------------------------------------------
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_compact_layout()
+
+    def _apply_compact_layout(self) -> None:
+        if not hasattr(self, "fit_btn"):
+            return
+        narrow = self.width() < 1150
+        if getattr(self, "_compact_layout", None) == narrow:
+            return
+        self._compact_layout = narrow
+        self.undo_btn.setText("↶" if narrow else "撤销")
+        self.undo_btn.setToolTip("撤销 (Ctrl+Z)")
+        self.redo_btn.setText("↷" if narrow else "重做")
+        self.redo_btn.setToolTip("重做 (Ctrl+Shift+Z)")
+        self.fit_btn.setText("适应" if narrow else "适应宽度")
+        self.zoom_label.setVisible(not narrow)
+
     def _help(self) -> None:
         HelpDialog(self).exec()
 

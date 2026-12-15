@@ -20,8 +20,14 @@ class PreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("预览")
         self.setModal(True)
-        self.resize(1180, 850)
-        self.setMinimumSize(900, 700)
+        avail_w, avail_h = theme.available_size(self)
+        min_w = min(900, max(640, avail_w - 60))
+        min_h = min(700, max(460, avail_h - 100))
+        self.setMinimumSize(min_w, min_h)
+        self.resize(
+            max(min_w, min(1180, avail_w - 80)),
+            max(min_h, min(850, avail_h - 100)),
+        )
         self._scene = scene
         self._info = info
 

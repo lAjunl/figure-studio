@@ -40,6 +40,28 @@ SHAPE_GROUPS = (
 SHAPE_KINDS = tuple(SHAPE_LABELS)
 MM_PER_INCH = 25.4
 
+DEFAULT_ANNOTATION_FONT = "Times New Roman"
+FONT_CHOICES = (
+    ("Times New Roman", "Times New Roman"),
+    ("Arial", "Arial"),
+    ("微软雅黑", "Microsoft YaHei"),
+    ("黑体", "SimHei"),
+    ("宋体", "SimSun"),
+)
+_CJK_FALLBACKS = ("Microsoft YaHei", "SimSun", "Noto Sans CJK SC")
+
+
+def annotation_font(family: str | None = None) -> QFont:
+    """Build a font with CJK fallbacks for outlined annotation text."""
+    family = family or DEFAULT_ANNOTATION_FONT
+    font = QFont(family)
+    families = [family]
+    for fallback in _CJK_FALLBACKS:
+        if fallback not in families:
+            families.append(fallback)
+    font.setFamilies(families)
+    return font
+
 
 def _polygon(w: float, h: float, points: list[tuple[float, float]]) -> QPainterPath:
     path = QPainterPath()
@@ -244,8 +266,14 @@ def build_shape_path(kind: str, w: float, h: float) -> QPainterPath:
     return path
 
 
-def text_path(text: str, size_pt: float, bold: bool, italic: bool) -> QPainterPath:
-    font = QFont("Times New Roman")
+def text_path(
+    text: str,
+    size_pt: float,
+    bold: bool,
+    italic: bool,
+    family: str = DEFAULT_ANNOTATION_FONT,
+) -> QPainterPath:
+    font = annotation_font(family)
     font.setPixelSize(100)
     font.setBold(bold)
     font.setItalic(italic)
@@ -347,6 +375,7 @@ class GraphicShapeItem(QGraphicsItem):
         path = text_path(
             text, self.settings.label_font_size_pt,
             self.settings.label_bold, self.settings.label_italic,
+            getattr(self.settings, "label_font_family", DEFAULT_ANNOTATION_FONT),
         )
         bounds = path.boundingRect()
         pad = max(0.0, self.settings.label_padding_mm)

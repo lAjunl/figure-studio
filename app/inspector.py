@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -13,7 +13,10 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .content import KIND_LABELS, resolve_kind
-from .graphic_arrows import SHAPE_GROUPS, SHAPE_LABELS, shape_icon
+from .graphic_arrows import (
+    DEFAULT_ANNOTATION_FONT, FONT_CHOICES, SHAPE_GROUPS, SHAPE_LABELS,
+    shape_icon,
+)
 from .models import (
     LABEL_FORMAT_OPTIONS, ArrowSettings, BorderSettings, CaptionSettings,
     GraphicShape, LabelSettings, LayoutSettings, Panel, Project,
@@ -26,6 +29,7 @@ MODE_ORDER = ["auto", "smart", "vertical", "grid", "manual"]
 
 
 class Inspector(QScrollArea):
+    settingsWillChange = Signal(str)       # emitted before the model is modified
     settingsChanged = Signal(str)          # layout | labels | border | caption | panel
     removePanelRequested = Signal(str)
     exportRequested = Signal(str)          # png | pdf | caption
@@ -63,7 +67,8 @@ class Inspector(QScrollArea):
         layout.addWidget(self._build_layout_section())
         layout.addWidget(self._build_label_section())
         layout.addWidget(self._build_border_section())
-        layout.addWidget(self._build_arrow_section())
+        self.arrow_section = self._build_arrow_section()
+        layout.addWidget(self.arrow_section)
         self.arrow_text_section = self._build_arrow_text_section()
         layout.addWidget(self.arrow_text_section)
         self.shape_section = self._build_shape_section()
@@ -399,7 +404,7 @@ class Inspector(QScrollArea):
 
     def _build_arrow_text_section(self) -> Section:
         sec = Section("箭头文字")
-        hint = QLabel("作用于上方选中的箭头；字体固定 Times New Roman")
+        hint = QLabel("作用于上方选中的箭头；字体可选，默认 Times New Roman")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         sec.add_full(hint)
@@ -407,6 +412,10 @@ class Inspector(QScrollArea):
         self.arrow_label = QLineEdit()
         self.arrow_label.setPlaceholderText("可选，如 ×2、100 nm、Flow")
         sec.add_field("文字", self.arrow_label)
+        self.arrow_label_font = QComboBox()
+        for label, family in FONT_CHOICES:
+            self.arrow_label_font.addItem(label, family)
+        sec.add_field("字体", self.arrow_label_font)
         self.arrow_label_place = QComboBox()
         for text, value in (
             ("自由位置", "free"), ("线上居中", "center"),
@@ -472,7 +481,8 @@ class Inspector(QScrollArea):
         sec.add_full(self.arrow_label_dy)
 
         self.arrow_text_fields = [
-            self.arrow_label, self.arrow_label_place, self.arrow_label_size,
+            self.arrow_label, self.arrow_label_font, self.arrow_label_place,
+            self.arrow_label_size,
             self.arrow_label_bold,
             self.arrow_label_italic, self.arrow_label_color, self.arrow_label_bg,
             self.arrow_label_border_style, self.arrow_label_border_width,
@@ -602,6 +612,10 @@ class Inspector(QScrollArea):
         self.shape_label = QLineEdit()
         self.shape_label.setPlaceholderText("可选：形状内的文字或上下方标注")
         sec.add_field("文字", self.shape_label)
+        self.shape_label_font = QComboBox()
+        for label, family in FONT_CHOICES:
+            self.shape_label_font.addItem(label, family)
+        sec.add_field("文字字体", self.shape_label_font)
         self.shape_label_place = QComboBox()
         for text, value in (
             ("内部居中", "inside"), ("上方", "above"), ("下方", "below"),
@@ -701,7 +715,8 @@ class Inspector(QScrollArea):
             self.shape_rotation, self.shape_opacity, self.shape_flip,
             self.shape_fill_enabled, self.shape_fill, self.shape_border,
             self.shape_border_style, self.shape_border_width, self.shape_on_top,
-            self.shape_label, self.shape_label_place, self.shape_label_dx,
+            self.shape_label, self.shape_label_font, self.shape_label_place,
+            self.shape_label_dx,
             self.shape_label_dy, self.shape_label_size, self.shape_label_auto,
             self.shape_label_color, self.shape_label_bold, self.shape_label_italic,
             self.shape_label_bg_enabled, self.shape_label_bg,
@@ -1023,6 +1038,7 @@ class Inspector(QScrollArea):
         self.arrow_start_head.toggled.connect(self._on_arrow)
 
         self.arrow_label.textChanged.connect(self._on_arrow)
+        self.arrow_label_font.currentIndexChanged.connect(self._on_arrow)
         self.arrow_label_place.currentIndexChanged.connect(self._on_arrow)
         self.arrow_label_size.valueChanged.connect(self._on_arrow)
         self.arrow_label_bold.toggled.connect(self._on_arrow)
@@ -1048,6 +1064,7 @@ class Inspector(QScrollArea):
         self.shape_border_width.valueChanged.connect(self._on_shape)
         self.shape_on_top.toggled.connect(self._on_shape)
         self.shape_label.textChanged.connect(self._on_shape)
+        self.shape_label_font.currentIndexChanged.connect(self._on_shape)
         self.shape_label_place.currentIndexChanged.connect(self._on_shape)
         self.shape_label_dx.valueChanged.connect(self._on_shape)
         self.shape_label_dy.valueChanged.connect(self._on_shape)
@@ -1066,6 +1083,7 @@ class Inspector(QScrollArea):
     def _on_layout(self, *_args) -> None:
         if self._loading or self.project is None:
             return
+        self.settingsWillChange.emit("layout")
         layout = self.project.layout
         layout.canvas_width_mm = float(self.width_spin.value())
         layout.gap_mm = float(self.gap_row.value())
@@ -1089,6 +1107,7 @@ class Inspector(QScrollArea):
     def _on_labels(self, *_args) -> None:
         if self._loading or self.project is None:
             return
+        self.settingsWillChange.emit("labels")
         labels = self.project.labels
         labels.enabled = self.label_enabled.isChecked()
         labels.fmt = self.label_format.currentData() or "paren_lower"
@@ -1106,6 +1125,7 @@ class Inspector(QScrollArea):
     def _on_border(self, *_args) -> None:
         if self._loading or self.project is None:
             return
+        self.settingsWillChange.emit("border")
         border = self.project.border
         border.enabled = self.border_enabled.isChecked()
         border.width_pt = float(self.border_width.value())
@@ -1120,6 +1140,7 @@ class Inspector(QScrollArea):
     def _on_caption(self, *_args) -> None:
         if self._loading or self.project is None:
             return
+        self.settingsWillChange.emit("caption")
         cap = self.project.caption
         cap.prefix = self.caption_prefix.text()
         cap.title = self.caption_title.text()
@@ -1130,6 +1151,7 @@ class Inspector(QScrollArea):
     def _on_panel(self, *_args) -> None:
         if self._loading or self.panel is None:
             return
+        self.settingsWillChange.emit("panel")
         self.panel.caption = self.panel_caption.toPlainText()
         self.panel.label_override = self.panel_label_override.text().strip()
         self.settingsChanged.emit("panel")
@@ -1137,12 +1159,14 @@ class Inspector(QScrollArea):
     def _on_panel_layout(self, *_args) -> None:
         if self._loading or self.panel is None:
             return
+        self.settingsWillChange.emit("panel_layout")
         self.panel.break_before = self.panel_break.isChecked()
         self.settingsChanged.emit("panel_layout")
 
     def _on_panel_content(self, *_args) -> None:
         if self._loading or self.panel is None:
             return
+        self.settingsWillChange.emit("panel_content")
         self.panel.content_kind = self.panel_kind.currentData() or "auto"
         self._update_kind_hint()
         self.settingsChanged.emit("panel_content")
@@ -1150,12 +1174,14 @@ class Inspector(QScrollArea):
     def _on_panel_show_label(self, checked: bool) -> None:
         if self._loading or self.panel is None:
             return
+        self.settingsWillChange.emit("panel_labels")
         self.panel.show_label = bool(checked)
         self.settingsChanged.emit("panel_labels")
 
     def _on_panel_manual(self, *_args) -> None:
         if self._loading or self.panel is None:
             return
+        self.settingsWillChange.emit("panel_manual")
         self.panel.aspect_locked = self.panel_aspect_locked.isChecked()
         self.panel.fit_mode = self.panel_fit.currentData() or "contain"
         self._update_manual_controls()
@@ -1257,6 +1283,10 @@ class Inspector(QScrollArea):
         self.arrow_start_head.setChecked(arrow.start_head)
 
         self.arrow_label.setText(arrow.label)
+        self._set_combo(
+            self.arrow_label_font,
+            getattr(arrow, "label_font_family", DEFAULT_ANNOTATION_FONT),
+        )
         self._set_combo(self.arrow_label_place, arrow.label_placement)
         self.arrow_label_size.setValue(arrow.label_font_size_pt)
         self.arrow_label_bold.setChecked(arrow.label_bold)
@@ -1287,7 +1317,7 @@ class Inspector(QScrollArea):
         self._load_arrow(self.arrow)
         self._loading = False
 
-    def select_arrow(self, arrow_id: str) -> None:
+    def select_arrow(self, arrow_id: str, reveal: bool = False) -> None:
         index = self.arrow_select.findData(arrow_id)
         if index < 0:
             return
@@ -1296,6 +1326,8 @@ class Inspector(QScrollArea):
         self.arrow = self._current_arrow()
         self._load_arrow(self.arrow)
         self._loading = False
+        if reveal and self.arrow is not None:
+            self._reveal_section(self.arrow_section)
 
     def clear_arrow_selection(self) -> None:
         self._loading = True
@@ -1307,6 +1339,7 @@ class Inspector(QScrollArea):
     def _on_arrow(self, *_args) -> None:
         if self._loading or self.arrow is None:
             return
+        self.settingsWillChange.emit("arrows")
         arrow = self.arrow
         arrow.from_side = self.arrow_from_side.currentData() or "auto"
         arrow.to_side = self.arrow_to_side.currentData() or "auto"
@@ -1326,6 +1359,9 @@ class Inspector(QScrollArea):
         arrow.head_size_mm = float(self.arrow_head_size.value())
         arrow.start_head = self.arrow_start_head.isChecked()
         arrow.label = self.arrow_label.text()
+        arrow.label_font_family = (
+            self.arrow_label_font.currentData() or DEFAULT_ANNOTATION_FONT
+        )
         arrow.label_placement = self.arrow_label_place.currentData() or "free"
         arrow.label_font_size_pt = float(self.arrow_label_size.value())
         arrow.label_bold = self.arrow_label_bold.isChecked()
@@ -1342,6 +1378,7 @@ class Inspector(QScrollArea):
     def _on_shape(self, *_args) -> None:
         if self._loading or self.shape is None:
             return
+        self.settingsWillChange.emit("shape")
         shape = self.shape
         shape.kind = self.shape_kind.currentData() or "block"
         shape.w = float(self.shape_w.value())
@@ -1356,6 +1393,9 @@ class Inspector(QScrollArea):
         shape.border_width_pt = float(self.shape_border_width.value())
         shape.on_top = self.shape_on_top.isChecked()
         shape.label = self.shape_label.text()
+        shape.label_font_family = (
+            self.shape_label_font.currentData() or DEFAULT_ANNOTATION_FONT
+        )
         shape.label_placement = self.shape_label_place.currentData() or "inside"
         shape.label_offset_x_mm = float(self.shape_label_dx.value())
         shape.label_offset_y_mm = float(self.shape_label_dy.value())
@@ -1395,6 +1435,10 @@ class Inspector(QScrollArea):
         self.shape_border_width.setValue(shape.border_width_pt)
         self.shape_on_top.setChecked(shape.on_top)
         self.shape_label.setText(shape.label)
+        self._set_combo(
+            self.shape_label_font,
+            getattr(shape, "label_font_family", DEFAULT_ANNOTATION_FONT),
+        )
         self._set_combo(self.shape_label_place, shape.label_placement)
         self.shape_label_dx.setValue(shape.label_offset_x_mm)
         self.shape_label_dy.setValue(shape.label_offset_y_mm)
@@ -1412,12 +1456,14 @@ class Inspector(QScrollArea):
         self.shape_label_border_width.setValue(shape.label_border_width_pt)
         self.shape_label_rotate.setChecked(shape.label_rotate_with_shape)
 
-    def select_shape(self, shape: GraphicShape) -> None:
+    def select_shape(self, shape: GraphicShape, reveal: bool = False) -> None:
         self.shape = shape
         self._loading = True
         self._set_shape_enabled(True)
         self._load_shape(shape)
         self._loading = False
+        if reveal:
+            self._reveal_section(self.shape_kind)
 
     def clear_shape_selection(self) -> None:
         self.shape = None
@@ -1441,7 +1487,9 @@ class Inspector(QScrollArea):
     # ------------------------------------------------------------------
     # external updates
     # ------------------------------------------------------------------
-    def set_selected_panel(self, panel: Panel | None) -> None:
+    def set_selected_panel(
+        self, panel: Panel | None, reveal: bool = False
+    ) -> None:
         self.panel = panel
         self._loading = True
         if panel is None:
@@ -1472,6 +1520,21 @@ class Inspector(QScrollArea):
             self.panel_label_override.setText(panel.label_override)
             self._set_panel_enabled(True)
         self._loading = False
+        if panel is not None and reveal:
+            self._reveal_section(self.panel_section)
+
+    def _reveal_section(self, section: QWidget | None) -> None:
+        if section is None:
+            return
+
+        def scroll() -> None:
+            if section.isHidden():
+                return
+            y = section.mapTo(self.widget(), QPoint(0, 0)).y()
+            bar = self.verticalScrollBar()
+            bar.setValue(max(0, min(bar.maximum(), y - 28)))
+
+        QTimer.singleShot(0, scroll)
 
     def refresh_panel_header(self) -> None:
         if self.panel is None:

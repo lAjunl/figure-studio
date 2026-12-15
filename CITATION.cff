@@ -8,8 +8,8 @@ abstract: >-
 authors:
   - name: "lAjunl"
     website: "https://github.com/lAjunl"
-version: "1.0.0"
-date-released: "2026-12-04"
+version: "1.0.1"
+date-released: "2026-12-15"
 license: MIT
 repository-code: "https://github.com/lAjunl/figure-studio"
 url: "https://github.com/lAjunl/figure-studio"

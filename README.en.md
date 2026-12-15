@@ -54,7 +54,8 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 - Non-destructive crop, auto white-border trim, ratio presets, per-panel content-type override.
 - Times New Roman panel labels, optional dashed borders, per-panel label toggle and override.
 - Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and styled labels.
-- 18 research-oriented graphic shapes with fill, border styles, rotation, flip, opacity, layering, and inside/outside text.
+- 18 research-oriented graphic shapes with fill, border styles, rotation, flip, opacity, layering, and inside/outside text (selectable font, Chinese supported).
+- Undo/redo covers inspector properties, captions, borders, layout, image import/delete/reorder; text typing and slider drags are coalesced into one step.
 - Optional English journal caption with prefix, title sentence, separator and trailing period.
 - PNG (selectable dpi, transparent background) and vector PDF export.
 - `.figureproj` project files with a copied `_assets` image folder.
@@ -126,7 +127,7 @@ FigureStudio.spec       PyInstaller configuration
 ## Design notes
 
 - Scene and layout units are millimetres; export converts physical size and dpi to pixels.
-- Panel labels always use Times New Roman; UI uses Segoe UI / Microsoft YaHei UI.
+- Panel labels always use Times New Roman; arrow/shape labels can use Times New Roman, Arial, Microsoft YaHei, SimHei or SimSun; UI uses Segoe UI / Microsoft YaHei UI.
 - Captions are not burned into the figure; copy or export them separately.
 - Arrow lines sit below panels so they never hide image content; arrow labels are drawn above panels.
 - Preview and export share the same `QGraphicsScene`, so what you see is what you export.
@@ -137,7 +138,7 @@ FigureStudio.spec       PyInstaller configuration
 - PDF panel labels are vector paths, not selectable text, to keep glyphs consistent across machines.
 - Manual collision resolution cascades downward rather than simulating arbitrary physics.
 - Arrow routing is automatic, has no draggable waypoints, and may pass behind panels in extremely crowded layouts.
-- Each arrow and shape supports one text box; text boxes cannot be dragged directly; multi-select/grouping is not implemented.
+- Each arrow and shape supports one single-line text box; text boxes cannot be dragged directly; multi-select/grouping is not implemented.
 - TIFF export and Chinese caption templates are not available yet.
 - The executable is unsigned.
 

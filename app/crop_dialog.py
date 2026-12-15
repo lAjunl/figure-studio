@@ -311,8 +311,14 @@ class CropDialog(QDialog):
     def __init__(self, image: QImage, crop: list[float] | None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("裁剪图片")
-        self.resize(980, 720)
-        self.setMinimumSize(760, 560)
+        avail_w, avail_h = theme.available_size(self)
+        min_w = min(760, max(560, avail_w - 60))
+        min_h = min(560, max(420, avail_h - 100))
+        self.setMinimumSize(min_w, min_h)
+        self.resize(
+            max(min_w, min(980, avail_w - 80)),
+            max(min_h, min(720, avail_h - 100)),
+        )
         self._result: list[float] | None = None
 
         root = QVBoxLayout(self)

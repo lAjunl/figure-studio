@@ -82,6 +82,7 @@ def main() -> int:
     # Undo restores crop and aspect.
     win._undo()
     app.processEvents()
+    panel = win.project.panels[0]
     assert panel.crop is None
     assert abs(panel.aspect - aspect_before) < 0.01
 

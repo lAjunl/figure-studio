@@ -50,6 +50,17 @@ def ui_font_family() -> str:
     return _UI_FONT
 
 
+def available_size(widget: QWidget | None = None) -> tuple[int, int]:
+    """Return the usable logical screen size for sizing windows and dialogs."""
+    screen = widget.screen() if widget is not None else None
+    if screen is None:
+        screen = QApplication.primaryScreen()
+    if screen is None:
+        return 1440, 920
+    geo = screen.availableGeometry()
+    return max(640, geo.width()), max(480, geo.height())
+
+
 def qcolor(value: str) -> QColor:
     c = QColor(value)
     return c if c.isValid() else QColor("#000000")

@@ -1,6 +1,6 @@
 # Figure Studio 开发文档
 
-更新日期：2026-12-04（新增使用帮助与关于窗口）
+更新日期：2026-12-15（1.0.1 学生端修复）
 仓库根目录：`figure-studio/`
 
 本文档记录项目定位、架构、数据模型、布局与画布实现、测试方式和已知边界，面向继续开发或接手维护的人。用户操作说明见 [USER_GUIDE.md](USER_GUIDE.md)。
@@ -160,7 +160,7 @@ LICENSE                 MIT
 - 进入 manual 时，`MainWindow._on_settings("layout")` 若没有任何 manual_rect，就把当前 `self._rects` 写进每张图。若当时还是草稿（还没点「自动组图」），会先把工程标记为已组图再应用手动布局；否则手动模式不会生效，拖动后的推挤动画也不会出现。
 - 拖动/缩放结束由 `manualEditFinished(panel_id, x, y, w, h)` 回到主窗口；`_on_manual_edit` 保存矩形、解算碰撞、记录撤销、动画到最终位置。
 - 碰撞规则：以被移动图为首，其他图按工程顺序检查两两重叠；重叠就把后者移到前者下方 + gap，循环级联。**不是任意方向物理碰撞**。
-- 撤销快照（`_snapshot_manual`）包含：每图 manual_rect、全部 ArrowSettings 序列化、全部 GraphicShape 序列化、裁剪。覆盖手动几何、推挤、箭头增删/文字/锚点、图形形状增删/移动/缩放/旋转。上限 50 步。
+- 撤销快照（`_snapshot_state`）是完整状态：`Project.to_dict()` + `composed` + `images/thumbs` 引用字典。覆盖属性面板修改、图注、边框、布局、图片导入/删除/排序、自动组图、手动几何、裁剪、箭头/形状增删改；属性修改通过 `Inspector.settingsWillChange` 在模型变化前拍快照，同对象同 section 的连续输入/滑杆在 0.8s 内合并为一步。上限 50 步。
 - 画布顶部有「撤销/重做」按钮，画布内快捷键 Ctrl+Z / Ctrl+Shift+Z。
 - 手动模式下画布宽度变化会按比例缩放所有 manual_rect（x/y/w/h 都缩放）。
 
@@ -190,6 +190,7 @@ python tests/graphic_arrow_test.py
 ```
 
 - `help_test`：帮助章节、锚点、作者/仓库链接、F1 菜单和关于窗口。
+- `regression_101_test`：1.0.1 修复回归——属性/图注/边框撤销、撤销后形状保留、中文字体路径、选中自动滚动、小屏与高 DPI 对话框尺寸。
 - `graphic_arrow_test`：18 种形状路径、图标、添加、移动/缩放/旋转、属性、图层、撤销、删除、工程往返、导出。
 - `arrow_routing_test`：端口坐标、避让路由不穿图、图片 z 高于箭头、画布锚点拖动写回、跨线隆起、工程往返。
 - `caption_optional_test`：无图注可自动组图/预览/导出；部分图注只输出已填分图；标题-only；纯前缀不生成；空图注复制不覆盖剪贴板；`composed` 工程往返。
@@ -318,9 +319,16 @@ python tests/graphic_arrow_test.py
 - 选择模型扩展为图片 / 线条箭头 / 图形形状三选一；三者互斥。
 - 图形形状文字支持内部/上方/下方/左侧/右侧/自由；默认自动选择黑白对比色，也可手动指定。线条箭头文字支持自由/线上/上方/下方/起点/终点，并绘制在独立的上层标签 item，避免被图片盖住。
 - 默认 `z=25` 在图片上层；关掉「在图片上层」后 `z=5`，可藏在图片后。
-- 图形形状属于 `_snapshot_manual` 的 shapes 字段；增删/移动/缩放/旋转可撤销，属性滑杆修改暂不进入撤销。
+- 图形形状与箭头属性都在全量撤销快照中；文字字体存于 `GraphicShape.label_font_family` / `ArrowSettings.label_font_family`，默认 Times New Roman，旧工程自动兼容。
 
 ### 17.3 测试与截图
 
 - `tests/graphic_arrow_test.py`：18 种路径与图标、添加、移动/缩放/旋转、属性、文字、边框样式、图层、撤销、删除、工程往返、PNG 导出
 - 截图：`scratch/graphic_arrows.png`、`scratch/graphic_arrow_inspector.png`、`scratch/graphic_arrow_rotate.png`
+
+## 18. 1.0.1 学生端修复
+
+- 撤销：`_snapshot_state` / `_restore_state` 改为完整工程快照；`_push_undo(snapshot, tag, coalesce)` 支持 0.8s 合并；`_on_settings_will_change` 在属性变化前取快照。回归测试见 `tests/regression_101_test.py`。
+- 属性定位：`Inspector.select_shape/select_arrow/set_selected_panel` 增加 `reveal` 参数；`_reveal_section` 用 `QTimer.singleShot(0)` 滚动到对应卡片；仅用户选择时触发，`_resync` 不触发。
+- 小屏：`theme.available_size()` 读取 `QScreen.availableGeometry()`；主窗口与 Help/About/Preview/Crop 按可用尺寸收缩；主窗口宽度 < 1150 时进入紧凑工具条（撤销/重做变箭头、隐藏缩放百分比、按钮改“适应”），空状态提示自动换行。
+- 字体：`graphic_arrows.annotation_font` 使用 `QFont.setFamilies` 附加微软雅黑/宋体回退；箭头、形状、内联编辑共用；面板序号保持固定 Times New Roman。

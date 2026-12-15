@@ -20,6 +20,7 @@ TESTS = [
     "arrow_routing_test.py",
     "graphic_arrow_test.py",
     "help_test.py",
+    "regression_101_test.py",
     "ui_audit.py",
 ]
 

@@ -133,6 +133,7 @@ class ArrowSettings:
     head_size_mm: float = 2.6
     start_head: bool = False
     label: str = ""
+    label_font_family: str = "Times New Roman"
     label_font_size_pt: float = 8.0
     label_color: str = "#000000"
     label_bold: bool = False
@@ -166,6 +167,7 @@ class GraphicShape:
     opacity: float = 1.0
     on_top: bool = True
     label: str = ""
+    label_font_family: str = "Times New Roman"
     label_placement: str = "inside"   # inside | above | below | left | right | free
     label_offset_x_mm: float = 0.0
     label_offset_y_mm: float = 0.0

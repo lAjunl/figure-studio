@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .arrow_router import inflate, nearest_anchor, route_arrow
-from .graphic_arrows import GraphicShapeItem
+from .graphic_arrows import GraphicShapeItem, annotation_font
 from .layout import Rect
 from .models import BorderSettings, LabelSettings, Panel, Project
 
@@ -433,7 +433,9 @@ class ArrowItem(QGraphicsItem):
         if not text:
             return
 
-        font = QFont("Times New Roman")
+        font = annotation_font(
+            getattr(self.settings, "label_font_family", "Times New Roman")
+        )
         font.setPixelSize(100)
         font.setBold(self.settings.label_bold)
         font.setItalic(self.settings.label_italic)

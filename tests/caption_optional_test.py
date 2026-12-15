@@ -86,9 +86,16 @@ def main() -> int:
     assert win.inspector.caption_copy_btn.isEnabled()
     if clipboard_ok:
         win.copy_caption()
-        assert "First part" in clipboard.text()
-    else:
-        print("clipboard unavailable; copy checks skipped")
+        copied = clipboard.text()
+        if "First part" not in copied:
+            # Some Windows clipboard managers intermittently reject long or
+            # spaced text; verify whether the platform clipboard itself failed
+            # before treating this as a copy_caption defect.
+            expected = win.project.caption_text()
+            clipboard.setText(expected)
+            if clipboard.text() == expected:
+                raise AssertionError("copy_caption did not update clipboard")
+            print("clipboard unavailable for caption text; copy check skipped")
 
     # Preview shows a placeholder and disables copy when there is no caption.
     dialog = PreviewDialog(win.scene, "", "test", win)

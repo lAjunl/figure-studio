@@ -224,7 +224,7 @@ HELP_SECTIONS: list[tuple[str, str, str]] = [
         穿图惩罚”选路，优先从图片间隙通过。两条箭头交叉时，「跨线隆起」会在视觉上层的
         箭头上画一个半圆小桥，避免看成丁字连接。</p>
         <p>箭头线始终在图片下层（线条不会遮住图片内容）；文字标签单独绘制在图片上层，
-        所以文字不会被图片盖住。</p>
+        所以文字不会被图片盖住。箭头文字可选字体：Times New Roman、Arial、微软雅黑、黑体、宋体。</p>
         <div class="warn">避让是自动选路，不保证每次都符合人工审美。极端拥挤时可能找不到
         完全不穿图的路径，此时箭头会从图片后方穿过（仍不会遮住图片），并可能被图片截断。
         目前没有可拖动的中间控制点。</div>
@@ -251,8 +251,9 @@ HELP_SECTIONS: list[tuple[str, str, str]] = [
         矩形和椭圆关闭填充后可以直接当区域框或高亮圈。</p>
         <h3>文字</h3>
         <p>每个形状支持一个文字框，位置可选内部、上方、下方、左侧、右侧或自由偏移。
-        可调字号、颜色、自动黑白对比、加粗、斜体、文字背景、文字边框，以及是否随形状旋转。
-        默认自动对比色会根据填充或背景的亮度选择黑字或白字。</p>
+        可调字体（Times New Roman / Arial / 微软雅黑 / 黑体 / 宋体）、字号、颜色、
+        自动黑白对比、加粗、斜体、文字背景、文字边框，以及是否随形状旋转。
+        默认自动对比色会根据填充或背景的亮度选择黑字或白字；中文标签会走中文字体回退。</p>
         <div class="note">线条箭头的文字也支持位置预设：自由 / 线上居中 / 线上方 / 线下方 /
         起点附近 / 终点附近，并可用 X/Y 偏移微调。</div>
         """,
@@ -377,7 +378,7 @@ def build_help_html() -> str:
 <html><head><meta charset="utf-8"><style>{HELP_CSS}</style></head>
 <body>
 <h1>{APP_NAME} 使用帮助</h1>
-<p class="muted">版本 {APP_VERSION} · 最后更新 2026-12-04 ·
+<p class="muted">版本 {APP_VERSION} · 最后更新 2026-12-15 ·
 <a href="{REPO_URL}">GitHub 项目主页</a></p>
 <p>{APP_TAGLINE}</p>
 {body}
@@ -398,8 +399,14 @@ class HelpDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"使用帮助 — {APP_NAME}")
         self.setWindowIcon(theme.app_icon())
-        self.resize(1080, 840)
-        self.setMinimumSize(900, 660)
+        avail_w, avail_h = theme.available_size(self)
+        min_w = min(900, max(640, avail_w - 60))
+        min_h = min(660, max(440, avail_h - 100))
+        self.setMinimumSize(min_w, min_h)
+        self.resize(
+            max(min_w, min(1080, avail_w - 80)),
+            max(min_h, min(840, avail_h - 100)),
+        )
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 20)
@@ -501,8 +508,12 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"关于 {APP_NAME}")
         self.setWindowIcon(theme.app_icon())
-        self.setFixedWidth(600)
-        self.setMinimumHeight(520)
+        avail_w, avail_h = theme.available_size(self)
+        width = min(600, max(480, avail_w - 60))
+        height = min(540, max(460, avail_h - 100))
+        self.setFixedWidth(width)
+        self.setMinimumHeight(height)
+        self.resize(width, height)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(30, 26, 30, 22)
