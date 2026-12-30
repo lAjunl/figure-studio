@@ -30,12 +30,12 @@ python main.py
 | `app/layout.py` | 五种布局与内容感知规则 |
 | `app/canvas.py` | 画布、图元、拖拽/缩放/旋转/箭头交互 |
 | `app/arrow_router.py` | 箭头避让路由 |
-| `app/graphic_arrows.py` | 18 种图形形状、文字与图元 |
-| `app/inspector.py` | 右侧设置面板 |
-| `app/main_window.py` | 主窗口、菜单、工程与导出流程 |
+| `app/graphic_arrows.py` | 文本框 + 18 种图形形状、多行自动折行文字与图元 |
+| `app/inspector.py` | 右侧三页签设置面板（排版 / 标注 / 导出） |
+| `app/main_window.py` | 主窗口、菜单、工程、撤销与导出流程 |
 | `app/help_dialog.py` | 使用帮助与关于窗口 |
-| `app/exporter.py` | PNG / PDF 导出 |
-| `app/project_io.py` | `.figureproj` 读写与图片归档 |
+| `app/exporter.py` | PNG / TIFF / PDF 导出与剪贴板渲染 |
+| `app/project_io.py` | `.figureproj` 读写、图片归档与孤立素材清理 |
 | `app/theme.py` | 设计 token、QSS、图标与屏幕尺寸辅助 |
 | `app/version.py` | 版本、作者与仓库链接的单一来源 |
 | `tests/` | 自包含测试与视觉验收脚本 |
@@ -50,7 +50,7 @@ python main.py
 - 新增用户可见文字使用中文；序号和导出图注使用英文 / Times New Roman。
 - 修改布局、路由或导出时，优先保证“预览与导出共用同一个 scene”的约束。
 - 画布装饰（选择框、手柄、连线预览、智能参考线）只画在 `FigureView` 的视图层，不要放进 scene，避免进入导出。
-- 智能对齐只作用于图片面板；新增吸附规则时优先扩展 `_collect_move_*` / `_snap_resize`，并保持“对齐优先于 1 mm 网格、重叠候选不生效”的约束。
+- 智能对齐：图片面板吸附到其他图片/等距/画布（排除重叠候选），图形形状/文本框吸附到其他形状/画布（忽略图片边缘干扰）；对齐优先于 1 mm 网格。
 - 不要提交 `scratch/`、`dist/`、`build/`、`__pycache__/` 或用户工程文件。
 - 提交信息建议使用 Conventional Commits：`feat: ...`、`fix: ...`、`docs: ...`、`test: ...`。
 
@@ -69,6 +69,8 @@ python tests/smoke_test.py
 python tests/arrow_routing_test.py
 python tests/graphic_arrow_test.py
 python tests/smart_alignment_test.py
+python tests/annotations_120_test.py
+python tests/multi_select_130_test.py
 python tests/help_test.py
 ```
 
