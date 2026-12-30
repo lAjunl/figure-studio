@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QPainterPath, QPainterPathStroker, QPen, QPolygonF, QTransform,
 )
 from PySide6.QtWidgets import (
-    QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView,
+    QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QMenu,
 )
 
 from . import theme
@@ -906,7 +906,10 @@ class FigureView(QGraphicsView):
     arrowDeleteRequested = Signal(str)
     arrowAnchorChanged = Signal(str, str, str, float)
     shapeGeometryChanged = Signal(str, float, float, float, float, float)
+    shapesBatchMoved = Signal(list)        # [(shape_id, x, y), ...]
     shapeDeleteRequested = Signal(str)
+    batchDeleteRequested = Signal(list, list)  # shape_ids, arrow_ids
+    contextAlignRequested = Signal(str)    # left|hcenter|right|top|vcenter|bottom|dist_h|dist_v
     manualEditFinished = Signal(str, float, float, float, float)
     undoRequested = Signal()
     redoRequested = Signal()
@@ -940,6 +943,8 @@ class FigureView(QGraphicsView):
         self._active_handle: str | None = None
         self._anchor_drag: dict | None = None
         self._shape_action: dict | None = None
+        self._marquee_start: QPointF | None = None
+        self._marquee_rect: QRectF | None = None
         self._hover_hint = ""
         scene.selectionChanged.connect(self._clear_handle_states)
 
@@ -1370,7 +1375,16 @@ class FigureView(QGraphicsView):
             "start": scene_pos,
             "orig": item.scene_geometry(),
         }
-        if kind == "resize":
+        if kind == "move":
+            selected_shapes = [
+                si for si in self.scene().selectedItems()
+                if isinstance(si, GraphicShapeItem)
+            ]
+            if len(selected_shapes) > 1 and item in selected_shapes:
+                state["peers"] = [
+                    (si, si.scene_geometry()) for si in selected_shapes
+                ]
+        elif kind == "resize":
             corner = handle
             opposite = {
                 "tl": "br", "tr": "bl", "bl": "tr", "br": "tl",
@@ -1475,12 +1489,20 @@ class FigureView(QGraphicsView):
         if state["kind"] == "move":
             dx = scene_pos.x() - state["start"].x()
             dy = scene_pos.y() - state["start"].y()
-            raw_x = state["orig"][0] + dx
-            raw_y = state["orig"][1] + dy
-            x, y = self._snap_shape_move(
-                raw_x, raw_y, w, h, item, state, allow_smart=allow_smart
-            )
-            item.set_preview_geometry(x, y, w, h, rotation)
+            peers = state.get("peers")
+            if peers:
+                sdx = round(dx * 2) / 2
+                sdy = round(dy * 2) / 2
+                self._clear_snap_guides()
+                for peer, (px, py, pw, ph, prot) in peers:
+                    peer.set_preview_geometry(px + sdx, py + sdy, pw, ph, prot)
+            else:
+                raw_x = state["orig"][0] + dx
+                raw_y = state["orig"][1] + dy
+                x, y = self._snap_shape_move(
+                    raw_x, raw_y, w, h, item, state, allow_smart=allow_smart
+                )
+                item.set_preview_geometry(x, y, w, h, rotation)
         elif state["kind"] == "resize":
             vector = scene_pos - state["anchor"]
             local = self._rotate_point(vector, -state["rotation"])
@@ -1513,12 +1535,20 @@ class FigureView(QGraphicsView):
         if state is None:
             return
         item: GraphicShapeItem = state["item"]
-        x, y, w, h, rotation = item.scene_geometry()
+        peers = state.get("peers")
         self._shape_action = None
         self._active_handle = None
         self._clear_snap_guides()
         self.viewport().unsetCursor()
         self.viewport().update()
+        if peers:
+            moves = []
+            for peer, _orig in peers:
+                px, py, _pw, _ph, _prot = peer.scene_geometry()
+                moves.append((peer.settings.id, px, py))
+            self.shapesBatchMoved.emit(moves)
+            return
+        x, y, w, h, rotation = item.scene_geometry()
         self.shapeGeometryChanged.emit(
             item.settings.id, x, y, w, h, rotation
         )
@@ -1527,8 +1557,13 @@ class FigureView(QGraphicsView):
         state = self._shape_action
         if state is None:
             return
-        item: GraphicShapeItem = state["item"]
-        item.sync_from_model(item.settings, self.margin_mm)
+        peers = state.get("peers")
+        if peers:
+            for peer, _orig in peers:
+                peer.sync_from_model(peer.settings, self.margin_mm)
+        else:
+            item: GraphicShapeItem = state["item"]
+            item.sync_from_model(item.settings, self.margin_mm)
         self._shape_action = None
         self._active_handle = None
         self._clear_snap_guides()
@@ -2383,10 +2418,16 @@ class FigureView(QGraphicsView):
                 event.accept()
                 return
             item = self.itemAt(event.position().toPoint())
+            multi_mod = bool(event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
             if isinstance(item, GraphicShapeItem):
                 self.setFocus()
-                self.scene().clearSelection()
-                item.setSelected(True)
+                if multi_mod:
+                    item.setSelected(not item.isSelected())
+                    event.accept()
+                    return
+                if not item.isSelected():
+                    self.scene().clearSelection()
+                    item.setSelected(True)
                 self._start_shape_action(item, "move", "body", event.position())
                 event.accept()
                 return
@@ -2418,15 +2459,32 @@ class FigureView(QGraphicsView):
                         return
                 if isinstance(item, PanelItem):
                     self.setFocus()
+                    if multi_mod:
+                        item.setSelected(not item.isSelected())
+                        event.accept()
+                        return
                     self.scene().clearSelection()
                     item.setSelected(True)
                     self._start_manual_move(item, event.position())
                     event.accept()
                     return
             if isinstance(item, PanelItem):
+                if multi_mod:
+                    self.setFocus()
+                    item.setSelected(not item.isSelected())
+                    event.accept()
+                    return
                 self._press_item = item
                 self._press_pos = event.position()
                 self._dragging = False
+            elif item is None:
+                self.setFocus()
+                if not multi_mod:
+                    self.scene().clearSelection()
+                self._marquee_start = event.position()
+                self._marquee_rect = QRectF(event.position(), event.position())
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
@@ -2451,6 +2509,11 @@ class FigureView(QGraphicsView):
             return
         if self._connect_source is not None:
             self._update_connector(event.position())
+            event.accept()
+            return
+        if self._marquee_start is not None:
+            self._marquee_rect = QRectF(self._marquee_start, event.position()).normalized()
+            self.viewport().update()
             event.accept()
             return
         if not (event.buttons() & Qt.LeftButton):
@@ -2492,6 +2555,21 @@ class FigureView(QGraphicsView):
         if self._manual_action is not None:
             self._finish_manual()
             self._active_handle = None
+            self.viewport().update()
+            event.accept()
+            return
+        if self._marquee_start is not None:
+            rect = self._marquee_rect or QRectF()
+            self._marquee_start = None
+            self._marquee_rect = None
+            if rect.width() > 4 or rect.height() > 4:
+                scene_rect = self.mapToScene(rect.toRect()).boundingRect()
+                items = self.scene().items(scene_rect, Qt.IntersectsItemShape)
+                shapes = [i for i in items if isinstance(i, GraphicShapeItem)]
+                panels = [i for i in items if isinstance(i, PanelItem)]
+                targets = shapes if shapes else (panels if self.manual_mode else [])
+                for t in targets:
+                    t.setSelected(True)
             self.viewport().update()
             event.accept()
             return
@@ -2539,6 +2617,12 @@ class FigureView(QGraphicsView):
             self.redoRequested.emit()
             event.accept()
             return
+        if event.key() == Qt.Key_Escape and self._marquee_start is not None:
+            self._marquee_start = None
+            self._marquee_rect = None
+            self.viewport().update()
+            event.accept()
+            return
         if event.key() == Qt.Key_Escape and self._shape_action is not None:
             self._cancel_shape_action()
             event.accept()
@@ -2556,16 +2640,59 @@ class FigureView(QGraphicsView):
             event.accept()
             return
         if event.key() == Qt.Key_Delete and not self.read_only:
-            for item in self.scene().selectedItems():
-                if isinstance(item, GraphicShapeItem):
-                    self.shapeDeleteRequested.emit(item.settings.id)
-                    event.accept()
-                    return
-                if isinstance(item, ArrowItem):
-                    self.arrowDeleteRequested.emit(item.settings.id)
-                    event.accept()
-                    return
+            selected = self.scene().selectedItems()
+            shape_ids = [i.settings.id for i in selected if isinstance(i, GraphicShapeItem)]
+            arrow_ids = [i.settings.id for i in selected if isinstance(i, ArrowItem)]
+            if len(shape_ids) + len(arrow_ids) > 1:
+                self.batchDeleteRequested.emit(shape_ids, arrow_ids)
+                event.accept()
+                return
+            if shape_ids:
+                self.shapeDeleteRequested.emit(shape_ids[0])
+                event.accept()
+                return
+            if arrow_ids:
+                self.arrowDeleteRequested.emit(arrow_ids[0])
+                event.accept()
+                return
         super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        if self.read_only:
+            super().contextMenuEvent(event)
+            return
+        selected = self.scene().selectedItems()
+        shapes = [i for i in selected if isinstance(i, GraphicShapeItem)]
+        panels = [i for i in selected if isinstance(i, PanelItem)] if self.manual_mode else []
+        count = len(shapes) if len(shapes) >= 2 else len(panels)
+        if count < 2:
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu(self)
+        actions = [
+            ("左对齐", "left"),
+            ("水平居中", "hcenter"),
+            ("右对齐", "right"),
+            (None, None),
+            ("顶端对齐", "top"),
+            ("垂直居中", "vcenter"),
+            ("底端对齐", "bottom"),
+        ]
+        if count >= 3:
+            actions.extend([
+                (None, None),
+                ("横向等距分布", "dist_h"),
+                ("纵向等距分布", "dist_v"),
+            ])
+        for label, mode in actions:
+            if label is None:
+                menu.addSeparator()
+                continue
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda checked=False, m=mode: self.contextAlignRequested.emit(m)
+            )
+        menu.exec(event.globalPos())
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         if self.read_only:
@@ -2574,6 +2701,10 @@ class FigureView(QGraphicsView):
         painter.resetTransform()
         painter.setRenderHint(QPainter.Antialiasing, True)
         self._draw_align_guides(painter)
+        if self._marquee_rect is not None:
+            painter.setPen(QPen(QColor(0, 113, 227, 200), 1.2, Qt.SolidLine))
+            painter.setBrush(QColor(0, 113, 227, 30))
+            painter.drawRect(self._marquee_rect)
         shape = self._selected_shape_item()
         if shape is not None:
             points = self._shape_handles_view(shape)

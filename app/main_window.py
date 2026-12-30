@@ -105,6 +105,7 @@ class MainWindow(QMainWindow):
         self._last_undo_tag = ""
         self._last_undo_time = 0.0
         self._manual_canvas_width: float | None = None
+        self._shape_clipboard: list[dict] = []
         self._last_dir = str(Path.home())
 
         self.setWindowTitle("未命名 — Figure Studio")
@@ -348,7 +349,6 @@ class MainWindow(QMainWindow):
 
         add("新建工程", "Ctrl+N", self.new_project)
         add("导入图片…", "Ctrl+I", self.import_images)
-        add("粘贴剪贴板图片", "Ctrl+V", self.paste_clipboard_image)
         file_menu.addSeparator()
         add("打开工程…", "Ctrl+O", self.open_project)
         add("保存", "Ctrl+S", self.save_project)
@@ -361,6 +361,36 @@ class MainWindow(QMainWindow):
         add("复制图注", "Ctrl+Shift+C", self.copy_caption)
         file_menu.addSeparator()
         add("退出", "Ctrl+Q", self.close)
+
+        edit_menu = menu.addMenu("编辑")
+
+        def add_edit(target_menu, text: str, shortcut: str | None, slot):
+            action = QAction(text, self)
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(slot)
+            target_menu.addAction(action)
+            return action
+
+        add_edit(edit_menu, "复制选中标注", "Ctrl+C", self.copy_selected_shapes)
+        add_edit(edit_menu, "粘贴（标注 / 图片）", "Ctrl+V", self.paste_clipboard_image)
+        add_edit(edit_menu, "创建副本", "Ctrl+D", self.duplicate_selected_shapes)
+        edit_menu.addSeparator()
+        arrange_menu = edit_menu.addMenu("排列对齐")
+        for label, mode in (
+            ("左对齐", "left"), ("水平居中", "hcenter"), ("右对齐", "right"),
+            (None, None),
+            ("顶端对齐", "top"), ("垂直居中", "vcenter"), ("底端对齐", "bottom"),
+            (None, None),
+            ("横向等距分布", "dist_h"), ("纵向等距分布", "dist_v"),
+        ):
+            if label is None:
+                arrange_menu.addSeparator()
+                continue
+            add_edit(
+                arrange_menu, label, None,
+                lambda checked=False, m=mode: self.align_or_distribute_selected(m),
+            )
 
         insert_menu = menu.addMenu("插入")
         for kind, label in SHAPE_LABELS.items():
@@ -413,7 +443,10 @@ class MainWindow(QMainWindow):
         self.view.arrowDeleteRequested.connect(self._remove_arrow)
         self.view.arrowAnchorChanged.connect(self._on_arrow_anchor)
         self.view.shapeGeometryChanged.connect(self._on_shape_geometry)
+        self.view.shapesBatchMoved.connect(self._on_shapes_batch_moved)
         self.view.shapeDeleteRequested.connect(self._remove_shape)
+        self.view.batchDeleteRequested.connect(self._remove_batch)
+        self.view.contextAlignRequested.connect(self.align_or_distribute_selected)
         self.view.manualEditFinished.connect(self._on_manual_edit)
         self.view.undoRequested.connect(self._undo)
         self.view.redoRequested.connect(self._redo)
@@ -891,8 +924,10 @@ class MainWindow(QMainWindow):
             # Let text inputs handle their own Ctrl+V paste.
             return False
         image = QApplication.clipboard().image()
+        if image.isNull() and self._shape_clipboard:
+            return self.paste_shapes()
         if image.isNull():
-            self.statusBar().showMessage("剪贴板中没有图片", 2500)
+            self.statusBar().showMessage("剪贴板中没有图片或已复制的标注", 2500)
             return False
         paste_dir = self._autosave_path.parent / "pasted"
         paste_dir.mkdir(parents=True, exist_ok=True)
@@ -902,6 +937,203 @@ class MainWindow(QMainWindow):
             return False
         self._add_paths([str(path)])
         self.statusBar().showMessage("已从剪贴板粘贴图片", 3000)
+        return True
+
+    def copy_selected_shapes(self) -> int:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit,)) or (
+            focus is not None and focus.inherits("QPlainTextEdit")
+        ):
+            if hasattr(focus, "copy"):
+                focus.copy()
+            return 0
+        from dataclasses import asdict
+        selected_ids = {
+            i.settings.id for i in self.scene.selectedItems()
+            if isinstance(i, GraphicShapeItem)
+        }
+        if not selected_ids:
+            return 0
+        self._shape_clipboard = [
+            asdict(s) for s in self.project.shapes if s.id in selected_ids
+        ]
+        # Clear any stale clipboard image? No, only inform user.
+        self.statusBar().showMessage(f"已复制 {len(self._shape_clipboard)} 个标注", 2500)
+        return len(self._shape_clipboard)
+
+    def paste_shapes(self, offset_mm: float = 4.0) -> bool:
+        if not self._shape_clipboard:
+            return False
+        import uuid
+        snapshot = self._snapshot_state()
+        new_ids: list[str] = []
+        for raw in self._shape_clipboard:
+            data = dict(raw)
+            data["id"] = uuid.uuid4().hex[:8]
+            data["x"] = float(data.get("x", 0.0)) + offset_mm
+            data["y"] = float(data.get("y", 0.0)) + offset_mm
+            shape = GraphicShape(**data)
+            self.project.shapes.append(shape)
+            new_ids.append(shape.id)
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._sync_selection = True
+        self.scene.clearSelection()
+        for sid in new_ids:
+            if sid in self.scene.shape_items:
+                self.scene.shape_items[sid].setSelected(True)
+        self._sync_selection = False
+        self._on_scene_selection()
+        self.statusBar().showMessage(f"已粘贴 {len(new_ids)} 个标注", 2500)
+        return True
+
+    def duplicate_selected_shapes(self) -> bool:
+        if self.copy_selected_shapes() <= 0:
+            return False
+        return self.paste_shapes(offset_mm=4.0)
+
+    def _on_shapes_batch_moved(self, moves: list[tuple[str, float, float]]) -> None:
+        if not moves:
+            return
+        by_id = {s.id: s for s in self.project.shapes}
+        changed = any(
+            sid in by_id and (abs(by_id[sid].x - nx) > 1e-6 or abs(by_id[sid].y - ny) > 1e-6)
+            for sid, nx, ny in moves
+        )
+        if not changed:
+            return
+        snapshot = self._snapshot_state()
+        for sid, nx, ny in moves:
+            if sid in by_id:
+                by_id[sid].x = nx
+                by_id[sid].y = ny
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._sync_selection = True
+        self.scene.clearSelection()
+        for sid, _nx, _ny in moves:
+            if sid in self.scene.shape_items:
+                self.scene.shape_items[sid].setSelected(True)
+        self._sync_selection = False
+        self.statusBar().showMessage(f"已移动 {len(moves)} 个标注", 2500)
+
+    def _remove_batch(self, shape_ids: list[str], arrow_ids: list[str]) -> None:
+        s_set = set(shape_ids)
+        a_set = set(arrow_ids)
+        if not s_set and not a_set:
+            return
+        snapshot = self._snapshot_state()
+        self.project.shapes = [s for s in self.project.shapes if s.id not in s_set]
+        self.project.arrows = [a for a in self.project.arrows if a.id not in a_set]
+        self._selected_shape_id = None
+        self._selected_arrow_id = None
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self.inspector.clear_shape_selection()
+        self.inspector.clear_arrow_selection()
+        self.inspector.refresh_arrows(self.project)
+        self._resync()
+        self.statusBar().showMessage(f"已删除 {len(s_set) + len(a_set)} 个标注", 3000)
+
+    def align_or_distribute_selected(self, mode: str) -> bool:
+        selected = self.scene.selectedItems()
+        shapes = [i.settings for i in selected if isinstance(i, GraphicShapeItem)]
+        panels = [i.panel for i in selected if isinstance(i, PanelItem)]
+        if len(shapes) >= 2:
+            items = shapes
+            is_shape = True
+        elif len(panels) >= 2 and self.project.layout.mode == "manual":
+            items = [p for p in panels if p.manual_rect and len(p.manual_rect) == 4]
+            is_shape = False
+        else:
+            self.statusBar().showMessage("请先选中至少 2 个标注（或手动模式下至少 2 张图片）", 3000)
+            return False
+
+        is_dist = mode in ("dist_h", "dist_v")
+        if is_dist and len(items) < 3:
+            self.statusBar().showMessage("等距分布至少需要选中 3 个对象", 3000)
+            return False
+
+        def get_rect(obj) -> list[float]:
+            return [obj.x, obj.y, obj.w, obj.h] if is_shape else list(obj.manual_rect)
+
+        def set_pos(obj, x: float, y: float) -> None:
+            if is_shape:
+                obj.x, obj.y = round(x, 2), round(y, 2)
+            else:
+                obj.manual_rect[0], obj.manual_rect[1] = round(x, 2), round(y, 2)
+
+        rects = [(obj, get_rect(obj)) for obj in items]
+        snapshot = self._snapshot_state()
+        if mode == "left":
+            target = min(r[0] for _, r in rects)
+            for obj, r in rects:
+                set_pos(obj, target, r[1])
+        elif mode == "right":
+            target = max(r[0] + r[2] for _, r in rects)
+            for obj, r in rects:
+                set_pos(obj, target - r[2], r[1])
+        elif mode == "hcenter":
+            min_x = min(r[0] for _, r in rects)
+            max_x = max(r[0] + r[2] for _, r in rects)
+            center = (min_x + max_x) / 2.0
+            for obj, r in rects:
+                set_pos(obj, center - r[2] / 2.0, r[1])
+        elif mode == "top":
+            target = min(r[1] for _, r in rects)
+            for obj, r in rects:
+                set_pos(obj, r[0], target)
+        elif mode == "bottom":
+            target = max(r[1] + r[3] for _, r in rects)
+            for obj, r in rects:
+                set_pos(obj, r[0], target - r[3])
+        elif mode == "vcenter":
+            min_y = min(r[1] for _, r in rects)
+            max_y = max(r[1] + r[3] for _, r in rects)
+            center = (min_y + max_y) / 2.0
+            for obj, r in rects:
+                set_pos(obj, r[0], center - r[3] / 2.0)
+        elif mode == "dist_h":
+            ordered = sorted(rects, key=lambda pair: pair[1][0])
+            total_w = sum(r[2] for _, r in ordered)
+            span = (ordered[-1][1][0] + ordered[-1][1][2]) - ordered[0][1][0]
+            gap = (span - total_w) / max(1, len(ordered) - 1)
+            cursor = ordered[0][1][0]
+            for obj, r in ordered:
+                set_pos(obj, cursor, r[1])
+                cursor += r[2] + gap
+        elif mode == "dist_v":
+            ordered = sorted(rects, key=lambda pair: pair[1][1])
+            total_h = sum(r[3] for _, r in ordered)
+            span = (ordered[-1][1][1] + ordered[-1][1][3]) - ordered[0][1][1]
+            gap = (span - total_h) / max(1, len(ordered) - 1)
+            cursor = ordered[0][1][1]
+            for obj, r in ordered:
+                set_pos(obj, r[0], cursor)
+                cursor += r[3] + gap
+        else:
+            return False
+
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        if is_shape:
+            self._resync()
+        else:
+            self._apply_layout(fit=False)
+        self._sync_selection = True
+        self.scene.clearSelection()
+        if is_shape:
+            for obj in items:
+                if obj.id in self.scene.shape_items:
+                    self.scene.shape_items[obj.id].setSelected(True)
+        else:
+            for obj in items:
+                if obj.id in self.scene.panel_items:
+                    self.scene.panel_items[obj.id].setSelected(True)
+        self._sync_selection = False
+        self.statusBar().showMessage(f"已排列 {len(items)} 个对象", 2500)
         return True
 
     def _add_paths(self, paths: list[str]) -> None:
@@ -1052,6 +1284,19 @@ class MainWindow(QMainWindow):
     def _on_scene_selection(self) -> None:
         if self._sync_selection:
             return
+        selected_items = self.scene.selectedItems()
+        selected_shapes = [i for i in selected_items if isinstance(i, GraphicShapeItem)]
+        selected_panels = [i for i in selected_items if isinstance(i, PanelItem)]
+        if len(selected_shapes) > 1:
+            self.statusBar().showMessage(
+                f"已选中 {len(selected_shapes)} 个标注：可整体拖动、右键对齐/分布、Ctrl+D 创建副本或 Delete 删除",
+                5000,
+            )
+        elif len(selected_panels) > 1 and self.project.layout.mode == "manual":
+            self.statusBar().showMessage(
+                f"已选中 {len(selected_panels)} 张图片：右键可批量对齐或等距分布",
+                5000,
+            )
         panel = None
         arrow = None
         shape = None

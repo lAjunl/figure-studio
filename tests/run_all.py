@@ -23,6 +23,7 @@ TESTS = [
     "help_test.py",
     "regression_101_test.py",
     "annotations_120_test.py",
+    "multi_select_130_test.py",
     "ui_audit.py",
 ]
 

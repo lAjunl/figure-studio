@@ -58,6 +58,7 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 - Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and simultaneous **primary + secondary multi-line labels**.
 - Standalone frameless **text box** (`textbox`) and 18 research-oriented graphic shapes with word/character wrapping, alignment, fill, border styles, rotation, flip, opacity, layering, and shape-to-shape/canvas smart alignment (`Alt` to bypass).
 - Pinned three-tab right inspector (`Layout` / `Annotate` / `Export`) with collapsible cards and contextual detail hiding.
+- Multi-select, marquee box select, `Ctrl`/`Shift`-click toggle, batch drag, batch delete, align/distribute (context menu and Edit → Arrange), and copy/paste/duplicate (`Ctrl+C`, `Ctrl+V`, `Ctrl+D`).
 - Clipboard image paste (`Ctrl+V`), copy figure image, `Ctrl+O` and drag-and-drop `.figureproj` opening, periodic autosave & crash recovery, and orphan `_assets` cleanup on save.
 - Undo/redo covers inspector properties, captions, borders, layout, image import/delete/reorder; text typing and slider drags are coalesced into one step.
 - Optional English journal caption with prefix, title sentence, separator and trailing period.
