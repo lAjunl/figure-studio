@@ -72,5 +72,19 @@ def export_pdf(scene: FigureScene, path: str | Path, dpi: int = 300) -> tuple[fl
     return rect.width(), rect.height()
 
 
+def export_tiff(
+    scene: FigureScene,
+    path: str | Path,
+    dpi: int = 300,
+    transparent: bool = False,
+) -> tuple[int, int, float, float]:
+    rect = scene.content_rect()
+    image = render_image(scene, rect, dpi, transparent)
+    ok = image.save(str(path), "TIFF")
+    if not ok:
+        raise IOError(f"无法写入 TIFF：{path}")
+    return image.width(), image.height(), rect.width(), rect.height()
+
+
 def export_caption_text(text: str, path: str | Path) -> None:
     Path(path).write_text(text, encoding="utf-8")

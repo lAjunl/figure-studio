@@ -5,8 +5,8 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QColor, QFont, QPainter, QPainterPath, QPainterPathStroker, QPen,
-    QPixmap, QPolygonF, QTransform,
+    QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker,
+    QPen, QPixmap, QPolygonF, QTransform,
 )
 from PySide6.QtWidgets import QGraphicsItem
 
@@ -31,9 +31,10 @@ SHAPE_LABELS = {
     "document": "文档",
     "bracket": "方括号",
     "brace": "花括号",
+    "textbox": "文本框",
 }
 SHAPE_GROUPS = (
-    ("箭头", ("block", "double", "bent", "curved", "cycle", "chevron", "taper")),
+    ("文字与箭头", ("textbox", "block", "double", "bent", "curved", "cycle", "chevron", "taper")),
     ("基础形状", ("rect", "round_rect", "ellipse", "triangle", "diamond", "hexagon", "parallelogram")),
     ("科研符号", ("cylinder", "document", "bracket", "brace")),
 )
@@ -250,6 +251,12 @@ def _brace(w: float, h: float) -> QPainterPath:
     return path
 
 
+def _textbox(w: float, h: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addRect(0, 0, w, h)
+    return path
+
+
 def build_shape_path(kind: str, w: float, h: float) -> QPainterPath:
     w, h = max(1.0, float(w)), max(1.0, float(h))
     builder = {
@@ -260,10 +267,77 @@ def build_shape_path(kind: str, w: float, h: float) -> QPainterPath:
         "hexagon": _hexagon, "parallelogram": _parallelogram,
         "cylinder": _cylinder, "document": _document,
         "bracket": _bracket, "brace": _brace,
+        "textbox": _textbox,
     }.get(kind, _block)
     path = builder(w, h)
     path.setFillRule(Qt.WindingFill)
     return path
+
+
+def _wrap_line(paragraph: str, metrics: QFontMetricsF, max_px: float) -> list[str]:
+    """Wrap one paragraph to fit within ``max_px`` using word then char breaks."""
+    if not paragraph:
+        return [""]
+    if max_px <= 0 or metrics.horizontalAdvance(paragraph) <= max_px:
+        return [paragraph]
+
+    lines: list[str] = []
+    current = ""
+    i = 0
+    n = len(paragraph)
+    while i < n:
+        ch = paragraph[i]
+        # Keep whitespace runs attached nicely when starting a new line
+        if ch.isspace():
+            if not current:
+                i += 1
+                continue
+            cand = current + ch
+            if metrics.horizontalAdvance(cand) <= max_px:
+                current = cand
+                i += 1
+            else:
+                lines.append(current.rstrip())
+                current = ""
+                i += 1
+            continue
+
+        # Collect a word-like ASCII run so English words don't split mid-word
+        if ord(ch) < 128 and not ch.isspace():
+            j = i
+            while j < n and ord(paragraph[j]) < 128 and not paragraph[j].isspace():
+                j += 1
+            token = paragraph[i:j]
+            i = j
+        else:
+            token = ch
+            i += 1
+
+        cand = current + token
+        if metrics.horizontalAdvance(cand) <= max_px:
+            current = cand
+            continue
+
+        if current:
+            lines.append(current.rstrip())
+            current = ""
+
+        # If a single token is wider than max_px, split it character by character
+        if metrics.horizontalAdvance(token) <= max_px:
+            current = token
+        else:
+            chunk = ""
+            for tc in token:
+                if chunk and metrics.horizontalAdvance(chunk + tc) > max_px:
+                    lines.append(chunk)
+                    chunk = tc
+                else:
+                    chunk += tc
+            current = chunk
+
+    if current or not lines:
+        lines.append(current.rstrip())
+    return lines
 
 
 def text_path(
@@ -272,19 +346,51 @@ def text_path(
     bold: bool,
     italic: bool,
     family: str = DEFAULT_ANNOTATION_FONT,
+    max_width_mm: float | None = None,
+    align: str = "center",
+    line_spacing: float = 1.25,
 ) -> QPainterPath:
+    """Build outlined vector text path supporting newlines and optional wrapping."""
     font = annotation_font(family)
     font.setPixelSize(100)
     font.setBold(bold)
     font.setItalic(italic)
+    metrics = QFontMetricsF(font)
+    em_mm = max(0.5, size_pt * MM_PER_INCH / 72.0)
+    scale = em_mm / 100.0
+    max_px = (max_width_mm / scale) if (max_width_mm and max_width_mm > 0) else 0.0
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    wrapped_lines: list[str] = []
+    for paragraph in normalized.split("\n"):
+        wrapped_lines.extend(_wrap_line(paragraph, metrics, max_px))
+
+    if not wrapped_lines:
+        return QPainterPath()
+
+    widths = [metrics.horizontalAdvance(line) for line in wrapped_lines]
+    max_line_w = max(widths) if widths else 0.0
+    line_step_px = 100.0 * max(1.0, float(line_spacing))
+
     path = QPainterPath()
-    path.addText(0.0, 0.0, font, text)
-    em_mm = size_pt * MM_PER_INCH / 72.0
+    for idx, (line, line_w) in enumerate(zip(wrapped_lines, widths)):
+        if not line:
+            continue
+        if align == "left":
+            x = 0.0
+        elif align == "right":
+            x = max_line_w - line_w
+        else:
+            x = (max_line_w - line_w) / 2.0
+        y = idx * line_step_px
+        path.addText(x, y, font, line)
+
     transform = QTransform()
-    transform.scale(em_mm / 100.0, em_mm / 100.0)
+    transform.scale(scale, scale)
     path = transform.map(path)
     bounds = path.boundingRect()
-    path.translate(-bounds.left(), -bounds.top())
+    if not bounds.isEmpty():
+        path.translate(-bounds.left(), -bounds.top())
     return path
 
 
@@ -293,6 +399,19 @@ def shape_icon(kind: str, size: int = 38) -> QPixmap:
     pixmap.fill(Qt.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing, True)
+    if kind == "textbox":
+        pen = QPen(QColor(theme.TEXT_2), 1.4, Qt.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(QRectF(4, 7, size - 8, size - 14), 4, 4)
+        font = annotation_font("Times New Roman")
+        font.setBold(True)
+        font.setPixelSize(int(size * 0.56))
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, "T")
+        painter.end()
+        return pixmap
     path = build_shape_path(kind, 32.0, 20.0)
     bounds = path.boundingRect()
     if bounds.width() > 0 and bounds.height() > 0:
@@ -365,6 +484,24 @@ class GraphicShapeItem(QGraphicsItem):
             self.rotation(),
         )
 
+    def _inner_text_width(self, pad: float) -> float | None:
+        if not getattr(self.settings, "label_wrap", True):
+            return None
+        if (self.settings.label_placement or "inside") != "inside":
+            return None
+        kind = self.settings.kind
+        if kind in ("ellipse", "diamond", "hexagon"):
+            ratio = 0.72
+        elif kind in ("triangle",):
+            ratio = 0.62
+        elif kind in ("block", "double", "chevron", "taper"):
+            ratio = 0.78
+        elif kind in ("textbox",):
+            ratio = 0.96
+        else:
+            ratio = 0.88
+        return max(3.0, (self._w - pad * 2.0) * ratio)
+
     def _build_label(self) -> None:
         self._has_label = False
         self._label_path = QPainterPath()
@@ -372,13 +509,17 @@ class GraphicShapeItem(QGraphicsItem):
         text = self.settings.label.strip()
         if not text:
             return
+        pad = max(0.0, self.settings.label_padding_mm)
+        max_w = self._inner_text_width(pad)
+        align = getattr(self.settings, "label_align", "center") or "center"
         path = text_path(
             text, self.settings.label_font_size_pt,
             self.settings.label_bold, self.settings.label_italic,
             getattr(self.settings, "label_font_family", DEFAULT_ANNOTATION_FONT),
+            max_width_mm=max_w,
+            align=align,
         )
         bounds = path.boundingRect()
-        pad = max(0.0, self.settings.label_padding_mm)
         box_w = bounds.width() + pad * 2
         box_h = bounds.height() + pad * 2
         gap = max(1.2, pad + 0.8)

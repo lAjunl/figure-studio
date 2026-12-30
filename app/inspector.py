@@ -22,7 +22,8 @@ from .models import (
     GraphicShape, LabelSettings, LayoutSettings, Panel, Project,
 )
 from .widgets import (
-    ColorButton, Section, SegmentedControl, SliderRow, ToggleSwitch, make_button,
+    ColorButton, MultiLineEdit, Section, SegmentedControl, SliderRow,
+    ToggleSwitch, make_button,
 )
 
 MODE_ORDER = ["auto", "smart", "vertical", "grid", "manual"]
@@ -54,6 +55,15 @@ class Inspector(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QScrollArea.NoFrame)
         self.setFixedWidth(322)
+        self.setViewportMargins(0, 42, 0, 0)
+
+        self._tab_wrap = QWidget(self)
+        tab_layout = QHBoxLayout(self._tab_wrap)
+        tab_layout.setContentsMargins(0, 0, 2, 0)
+        tab_layout.setSpacing(0)
+        self.tab_bar = SegmentedControl(["排版", "标注", "导出"], self._tab_wrap)
+        tab_layout.addWidget(self.tab_bar)
+        self.tab_bar.currentChanged.connect(self._on_tab_changed)
 
         body = QWidget()
         body.setObjectName("InspectorBody")
@@ -64,20 +74,58 @@ class Inspector(QScrollArea):
         layout.setSpacing(12)
         self.setWidget(body)
 
-        layout.addWidget(self._build_layout_section())
-        layout.addWidget(self._build_label_section())
-        layout.addWidget(self._build_border_section())
-        self.arrow_section = self._build_arrow_section()
-        layout.addWidget(self.arrow_section)
-        self.arrow_text_section = self._build_arrow_text_section()
-        layout.addWidget(self.arrow_text_section)
-        self.shape_section = self._build_shape_section()
-        layout.addWidget(self.shape_section)
-        layout.addWidget(self._build_caption_section())
+        self.layout_section = self._build_layout_section()
         self.panel_section = self._build_panel_section()
-        layout.addWidget(self.panel_section)
-        layout.addWidget(self._build_export_section())
+        self.label_section = self._build_label_section()
+        self.border_section = self._build_border_section()
+        self.arrow_section = self._build_arrow_section()
+        self.arrow_text_section = self._build_arrow_text_section()
+        self.shape_section = self._build_shape_section()
+        self.caption_section = self._build_caption_section()
+        self.export_section = self._build_export_section()
+
+        self._tabs: list[list[QWidget]] = [
+            [self.layout_section, self.panel_section, self.label_section, self.border_section],
+            [self.shape_section, self.arrow_section, self.arrow_text_section],
+            [self.caption_section, self.export_section],
+        ]
+        self._section_tab: dict[QWidget, int] = {}
+        for tab_idx, sections in enumerate(self._tabs):
+            for sec in sections:
+                layout.addWidget(sec)
+                self._section_tab[sec] = tab_idx
         layout.addStretch(1)
+        self._current_tab = 0
+        self._apply_tab(0)
+        self._position_tab_bar()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._position_tab_bar()
+
+    def _position_tab_bar(self) -> None:
+        if hasattr(self, "_tab_wrap"):
+            self._tab_wrap.setGeometry(0, 0, self.width(), 34)
+
+    def _on_tab_changed(self, index: int) -> None:
+        self._apply_tab(index)
+        self.verticalScrollBar().setValue(0)
+
+    def _apply_tab(self, index: int) -> None:
+        self._current_tab = max(0, min(len(self._tabs) - 1, index))
+        for tab_idx, sections in enumerate(self._tabs):
+            show = tab_idx == self._current_tab
+            for sec in sections:
+                if sec is self.arrow_text_section:
+                    sec.setVisible(show and self.arrow is not None)
+                else:
+                    sec.setVisible(show)
+
+    def set_tab(self, index: int) -> None:
+        index = max(0, min(len(self._tabs) - 1, index))
+        if self.tab_bar.currentIndex() != index:
+            self.tab_bar.setCurrentIndex(index)
+        self._apply_tab(index)
 
     # ------------------------------------------------------------------
     # construction helpers
@@ -177,7 +225,7 @@ class Inspector(QScrollArea):
         return sec
 
     def _build_label_section(self) -> Section:
-        sec = Section("序号")
+        sec = Section("序号", collapsible=True, collapsed=False)
         self.label_enabled = ToggleSwitch()
         sec.add_header_widget(self.label_enabled)
 
@@ -243,7 +291,7 @@ class Inspector(QScrollArea):
         return sec
 
     def _build_border_section(self) -> Section:
-        sec = Section("虚线边框")
+        sec = Section("虚线边框", collapsible=True, collapsed=True)
         self.border_enabled = ToggleSwitch()
         sec.add_header_widget(self.border_enabled)
 
@@ -408,6 +456,18 @@ class Inspector(QScrollArea):
         self.arrow_delete_btn.clicked.connect(self._on_arrow_remove)
         sec.add_full(self.arrow_delete_btn)
 
+        self.arrow_empty_hint = QLabel("选中画布上的箭头，或在上方选择起终点添加")
+        self.arrow_empty_hint.setObjectName("Hint")
+        self.arrow_empty_hint.setWordWrap(True)
+        sec.add_full(self.arrow_empty_hint)
+
+        self.arrow_detail_rows = [
+            sec.grid.itemAtPosition(r, 0).widget()
+            for r in range(4, sec._grid_rows - 1)
+            if sec.grid.itemAtPosition(r, 0) is not None
+            and sec.grid.itemAtPosition(r, 0).widget() is not None
+        ]
+
         self.arrow_fields = [
             self.arrow_from_side, self.arrow_to_side,
             self.arrow_from_t, self.arrow_to_t,
@@ -420,19 +480,14 @@ class Inspector(QScrollArea):
         return sec
 
     def _build_arrow_text_section(self) -> Section:
-        sec = Section("箭头文字")
-        hint = QLabel("作用于上方选中的箭头；字体可选，默认 Times New Roman")
+        sec = Section("箭头文字", collapsible=True, collapsed=False)
+        hint = QLabel("支持换行（Enter）；上下可同时加文字，双击画布文字也可编辑")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         sec.add_full(hint)
 
-        self.arrow_label = QLineEdit()
-        self.arrow_label.setPlaceholderText("可选，如 ×2、100 nm、Flow")
-        sec.add_field("文字", self.arrow_label)
-        self.arrow_label_font = QComboBox()
-        for label, family in FONT_CHOICES:
-            self.arrow_label_font.addItem(label, family)
-        sec.add_field("字体", self.arrow_label_font)
+        self.arrow_label = MultiLineEdit("可选，如 ×2、100 nm\n支持换行", height=54)
+        sec.add_field("主文字（如上方）", self.arrow_label)
         self.arrow_label_place = QComboBox()
         for text, value in (
             ("自由位置", "free"), ("线上居中", "center"),
@@ -440,7 +495,35 @@ class Inspector(QScrollArea):
             ("起点附近", "start"), ("终点附近", "end"),
         ):
             self.arrow_label_place.addItem(text, value)
-        sec.add_field("文字位置", self.arrow_label_place)
+        sec.add_field("主文字位置", self.arrow_label_place)
+        self.arrow_label_dx = SliderRow("主水平偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
+        self.arrow_label_dy = SliderRow("主垂直偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
+        sec.add_full(self.arrow_label_dx)
+        sec.add_full(self.arrow_label_dy)
+
+        self.arrow_label_2 = MultiLineEdit("可选，如 25 °C、10 min\n可与主文字同时显示", height=54)
+        sec.add_field("副文字（如下方）", self.arrow_label_2)
+        self.arrow_label_2_place = QComboBox()
+        for text, value in (
+            ("线下方", "below"), ("线上方", "above"),
+            ("线上居中", "center"), ("起点附近", "start"),
+            ("终点附近", "end"), ("自由位置", "free"),
+        ):
+            self.arrow_label_2_place.addItem(text, value)
+        sec.add_field("副文字位置", self.arrow_label_2_place)
+        self.arrow_label_2_dx = SliderRow("副水平偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
+        self.arrow_label_2_dy = SliderRow("副垂直偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
+        sec.add_full(self.arrow_label_2_dx)
+        sec.add_full(self.arrow_label_2_dy)
+
+        style_header = QLabel("共用文字样式")
+        style_header.setObjectName("Hint")
+        sec.add_full(style_header)
+
+        self.arrow_label_font = QComboBox()
+        for label, family in FONT_CHOICES:
+            self.arrow_label_font.addItem(label, family)
+        sec.add_field("字体", self.arrow_label_font)
 
         self.arrow_label_size = QDoubleSpinBox()
         self.arrow_label_size.setRange(5.0, 24.0)
@@ -492,26 +575,30 @@ class Inspector(QScrollArea):
         self.arrow_label_border_color = ColorButton("#000000")
         sec.add_field("边框颜色", self.arrow_label_border_color)
 
-        self.arrow_label_dx = SliderRow("水平偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
-        self.arrow_label_dy = SliderRow("垂直偏移", -30.0, 30.0, 0.0, 0.5, " mm", 1)
-        sec.add_full(self.arrow_label_dx)
-        sec.add_full(self.arrow_label_dy)
-
         self.arrow_text_fields = [
             self.arrow_label, self.arrow_label_font, self.arrow_label_place,
+            self.arrow_label_dx, self.arrow_label_dy,
+            self.arrow_label_2, self.arrow_label_2_place,
+            self.arrow_label_2_dx, self.arrow_label_2_dy,
             self.arrow_label_size,
             self.arrow_label_bold,
             self.arrow_label_italic, self.arrow_label_color, self.arrow_label_bg,
             self.arrow_label_border_style, self.arrow_label_border_width,
-            self.arrow_label_border_color, self.arrow_label_dx, self.arrow_label_dy,
+            self.arrow_label_border_color,
         ]
         for widget in self.arrow_text_fields:
             widget.setEnabled(False)
         return sec
 
     def _build_shape_section(self) -> Section:
-        sec = Section("图形形状")
-        hint = QLabel("自由摆放的图形注记，不走线、不避让；点图标即可添加")
+        sec = Section("文本框与形状", collapsible=True, collapsed=False)
+        self.add_textbox_btn = make_button("添加文本框", "plus", primary=True)
+        self.add_textbox_btn.clicked.connect(
+            lambda: self.shapeAddRequested.emit("textbox")
+        )
+        sec.add_full(self.add_textbox_btn)
+
+        hint = QLabel("点击下方图标添加形状；选中后展开属性设置")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         sec.add_full(hint)
@@ -541,10 +628,11 @@ class Inspector(QScrollArea):
             row += (len(kinds) + 3) // 4
         sec.add_full(gallery)
 
-        self.shape_hint = QLabel("选中画布上的图形形状后可调属性")
+        self.shape_hint = QLabel("选中画布上的文本框或形状后可调属性")
         self.shape_hint.setObjectName("Hint")
         self.shape_hint.setWordWrap(True)
         sec.add_full(self.shape_hint)
+        self._shape_detail_start_row = sec._grid_rows
 
         self.shape_kind = QComboBox()
         for kind, label in SHAPE_LABELS.items():
@@ -626,9 +714,25 @@ class Inspector(QScrollArea):
         lh.addStretch(1)
         sec.add_full(layer_row)
 
-        self.shape_label = QLineEdit()
-        self.shape_label.setPlaceholderText("可选：形状内的文字或上下方标注")
+        self.shape_label = MultiLineEdit("可选：支持多行（Enter 换行）与自动折行", height=60)
         sec.add_field("文字", self.shape_label)
+        self.shape_label_align = QComboBox()
+        for text, value in (("居中", "center"), ("左对齐", "left"), ("右对齐", "right")):
+            self.shape_label_align.addItem(text, value)
+        sec.add_field("对齐方式", self.shape_label_align)
+        wrap_row = QWidget()
+        wrh = QHBoxLayout(wrap_row)
+        wrh.setContentsMargins(0, 0, 0, 0)
+        wrh.setSpacing(8)
+        wrap_lab = QLabel("自动换行")
+        wrap_lab.setObjectName("FieldLabel")
+        wrap_lab.setFixedWidth(88)
+        self.shape_label_wrap = ToggleSwitch()
+        self.shape_label_wrap.setChecked(True)
+        wrh.addWidget(wrap_lab)
+        wrh.addWidget(self.shape_label_wrap)
+        wrh.addStretch(1)
+        sec.add_full(wrap_row)
         self.shape_label_font = QComboBox()
         for label, family in FONT_CHOICES:
             self.shape_label_font.addItem(label, family)
@@ -727,12 +831,20 @@ class Inspector(QScrollArea):
         self.shape_delete_btn.clicked.connect(self._on_shape_delete)
         sec.add_full(self.shape_delete_btn)
 
+        self.shape_detail_rows = [
+            sec.grid.itemAtPosition(r, 0).widget()
+            for r in range(self._shape_detail_start_row, sec._grid_rows)
+            if sec.grid.itemAtPosition(r, 0) is not None
+            and sec.grid.itemAtPosition(r, 0).widget() is not None
+        ]
+
         self.shape_widgets = [
             self.shape_kind, self.shape_w, self.shape_h,
             self.shape_rotation, self.shape_opacity, self.shape_flip,
             self.shape_fill_enabled, self.shape_fill, self.shape_border,
             self.shape_border_style, self.shape_border_width, self.shape_on_top,
-            self.shape_label, self.shape_label_font, self.shape_label_place,
+            self.shape_label, self.shape_label_align, self.shape_label_wrap,
+            self.shape_label_font, self.shape_label_place,
             self.shape_label_dx,
             self.shape_label_dy, self.shape_label_size, self.shape_label_auto,
             self.shape_label_color, self.shape_label_bold, self.shape_label_italic,
@@ -898,6 +1010,17 @@ class Inspector(QScrollArea):
     def _build_export_section(self) -> Section:
         sec = Section("导出")
 
+        preset_row = QComboBox()
+        preset_row.addItem("自定义 / 保持当前", None)
+        preset_row.addItem("单栏 85 mm · 300 dpi", (85.0, 300))
+        preset_row.addItem("单栏 85 mm · 600 dpi", (85.0, 600))
+        preset_row.addItem("1.5 栏 120 mm · 300 dpi", (120.0, 300))
+        preset_row.addItem("双栏 180 mm · 300 dpi", (180.0, 300))
+        preset_row.addItem("双栏 180 mm · 600 dpi", (180.0, 600))
+        preset_row.currentIndexChanged.connect(self._apply_journal_preset)
+        self.journal_preset = preset_row
+        sec.add_field("期刊预设", self.journal_preset)
+
         self.dpi_combo = QComboBox()
         self.dpi_combo.addItem("300 dpi（期刊常用）", 300)
         self.dpi_combo.addItem("600 dpi（线条图）", 600)
@@ -922,12 +1045,32 @@ class Inspector(QScrollArea):
         sec.add_full(self.export_info)
 
         self.png_btn = make_button("导出 PNG", "download", primary=True)
+        self.tiff_btn = make_button("导出 TIFF", "download")
         self.pdf_btn = make_button("导出 PDF", "download")
+        self.copy_img_btn = make_button("复制图片到剪贴板", "copy")
         self.png_btn.clicked.connect(lambda: self.exportRequested.emit("png"))
+        self.tiff_btn.clicked.connect(lambda: self.exportRequested.emit("tiff"))
         self.pdf_btn.clicked.connect(lambda: self.exportRequested.emit("pdf"))
+        self.copy_img_btn.clicked.connect(lambda: self.exportRequested.emit("copy_image"))
         sec.add_full(self.png_btn)
+        sec.add_full(self.tiff_btn)
         sec.add_full(self.pdf_btn)
+        sec.add_full(self.copy_img_btn)
         return sec
+
+    def _apply_journal_preset(self) -> None:
+        data = self.journal_preset.currentData()
+        if not data or self.project is None:
+            return
+        width_mm, dpi = data
+        self.settingsWillChange.emit("layout")
+        self.width_spin.setValue(float(width_mm))
+        self.project.layout.canvas_width_mm = float(width_mm)
+        idx = self.dpi_combo.findData(int(dpi))
+        if idx >= 0:
+            self.dpi_combo.setCurrentIndex(idx)
+        self.settingsChanged.emit("layout")
+        self.exportOptionsChanged.emit()
 
     # ------------------------------------------------------------------
     # binding / signals
@@ -1059,6 +1202,12 @@ class Inspector(QScrollArea):
         self.arrow_label.textChanged.connect(self._on_arrow)
         self.arrow_label_font.currentIndexChanged.connect(self._on_arrow)
         self.arrow_label_place.currentIndexChanged.connect(self._on_arrow)
+        self.arrow_label_dx.valueChanged.connect(self._on_arrow)
+        self.arrow_label_dy.valueChanged.connect(self._on_arrow)
+        self.arrow_label_2.textChanged.connect(self._on_arrow)
+        self.arrow_label_2_place.currentIndexChanged.connect(self._on_arrow)
+        self.arrow_label_2_dx.valueChanged.connect(self._on_arrow)
+        self.arrow_label_2_dy.valueChanged.connect(self._on_arrow)
         self.arrow_label_size.valueChanged.connect(self._on_arrow)
         self.arrow_label_bold.toggled.connect(self._on_arrow)
         self.arrow_label_italic.toggled.connect(self._on_arrow)
@@ -1067,8 +1216,6 @@ class Inspector(QScrollArea):
         self.arrow_label_border_style.currentIndexChanged.connect(self._on_arrow)
         self.arrow_label_border_width.valueChanged.connect(self._on_arrow)
         self.arrow_label_border_color.colorChanged.connect(self._on_arrow)
-        self.arrow_label_dx.valueChanged.connect(self._on_arrow)
-        self.arrow_label_dy.valueChanged.connect(self._on_arrow)
 
         self.shape_kind.currentIndexChanged.connect(self._on_shape)
         self.shape_w.valueChanged.connect(self._on_shape)
@@ -1083,6 +1230,8 @@ class Inspector(QScrollArea):
         self.shape_border_width.valueChanged.connect(self._on_shape)
         self.shape_on_top.toggled.connect(self._on_shape)
         self.shape_label.textChanged.connect(self._on_shape)
+        self.shape_label_align.currentIndexChanged.connect(self._on_shape)
+        self.shape_label_wrap.toggled.connect(self._on_shape)
         self.shape_label_font.currentIndexChanged.connect(self._on_shape)
         self.shape_label_place.currentIndexChanged.connect(self._on_shape)
         self.shape_label_dx.valueChanged.connect(self._on_shape)
@@ -1308,6 +1457,15 @@ class Inspector(QScrollArea):
             getattr(arrow, "label_font_family", DEFAULT_ANNOTATION_FONT),
         )
         self._set_combo(self.arrow_label_place, arrow.label_placement)
+        self.arrow_label_dx.setValue(arrow.label_offset_x_mm)
+        self.arrow_label_dy.setValue(arrow.label_offset_y_mm)
+        self.arrow_label_2.setText(getattr(arrow, "label_secondary", ""))
+        self._set_combo(
+            self.arrow_label_2_place,
+            getattr(arrow, "label_secondary_placement", "below"),
+        )
+        self.arrow_label_2_dx.setValue(getattr(arrow, "label_secondary_offset_x_mm", 0.0))
+        self.arrow_label_2_dy.setValue(getattr(arrow, "label_secondary_offset_y_mm", 0.0))
         self.arrow_label_size.setValue(arrow.label_font_size_pt)
         self.arrow_label_bold.setChecked(arrow.label_bold)
         self.arrow_label_italic.setChecked(arrow.label_italic)
@@ -1316,18 +1474,23 @@ class Inspector(QScrollArea):
         self._set_combo(self.arrow_label_border_style, arrow.label_border_style)
         self.arrow_label_border_width.setValue(arrow.label_border_width_pt)
         self.arrow_label_border_color.setColor(arrow.label_border_color)
-        self.arrow_label_dx.setValue(arrow.label_offset_x_mm)
-        self.arrow_label_dy.setValue(arrow.label_offset_y_mm)
 
     def _set_combo(self, combo: QComboBox, value: str) -> None:
         index = combo.findData(value)
         combo.setCurrentIndex(index if index >= 0 else 0)
 
     def _set_arrow_enabled(self, enabled: bool) -> None:
+        if hasattr(self, "arrow_empty_hint"):
+            self.arrow_empty_hint.setVisible(not enabled)
+        for row in getattr(self, "arrow_detail_rows", ()):
+            row.setVisible(enabled)
         for widget in self.arrow_fields:
             widget.setEnabled(enabled)
         for widget in self.arrow_text_fields:
             widget.setEnabled(enabled)
+        if hasattr(self, "arrow_text_section"):
+            show_tab = getattr(self, "_current_tab", 0) == 1
+            self.arrow_text_section.setVisible(enabled and show_tab)
 
     def _on_arrow_select(self, *_args) -> None:
         if self._loading:
@@ -1383,6 +1546,12 @@ class Inspector(QScrollArea):
             self.arrow_label_font.currentData() or DEFAULT_ANNOTATION_FONT
         )
         arrow.label_placement = self.arrow_label_place.currentData() or "free"
+        arrow.label_offset_x_mm = float(self.arrow_label_dx.value())
+        arrow.label_offset_y_mm = float(self.arrow_label_dy.value())
+        arrow.label_secondary = self.arrow_label_2.text()
+        arrow.label_secondary_placement = self.arrow_label_2_place.currentData() or "below"
+        arrow.label_secondary_offset_x_mm = float(self.arrow_label_2_dx.value())
+        arrow.label_secondary_offset_y_mm = float(self.arrow_label_2_dy.value())
         arrow.label_font_size_pt = float(self.arrow_label_size.value())
         arrow.label_bold = self.arrow_label_bold.isChecked()
         arrow.label_italic = self.arrow_label_italic.isChecked()
@@ -1391,8 +1560,6 @@ class Inspector(QScrollArea):
         arrow.label_border_style = self.arrow_label_border_style.currentData() or "none"
         arrow.label_border_width_pt = float(self.arrow_label_border_width.value())
         arrow.label_border_color = self.arrow_label_border_color.color()
-        arrow.label_offset_x_mm = float(self.arrow_label_dx.value())
-        arrow.label_offset_y_mm = float(self.arrow_label_dy.value())
         self.settingsChanged.emit("arrows")
 
     def _on_shape(self, *_args) -> None:
@@ -1413,6 +1580,8 @@ class Inspector(QScrollArea):
         shape.border_width_pt = float(self.shape_border_width.value())
         shape.on_top = self.shape_on_top.isChecked()
         shape.label = self.shape_label.text()
+        shape.label_align = self.shape_label_align.currentData() or "center"
+        shape.label_wrap = self.shape_label_wrap.isChecked()
         shape.label_font_family = (
             self.shape_label_font.currentData() or DEFAULT_ANNOTATION_FONT
         )
@@ -1456,6 +1625,10 @@ class Inspector(QScrollArea):
         self.shape_on_top.setChecked(shape.on_top)
         self.shape_label.setText(shape.label)
         self._set_combo(
+            self.shape_label_align, getattr(shape, "label_align", "center")
+        )
+        self.shape_label_wrap.setChecked(getattr(shape, "label_wrap", True))
+        self._set_combo(
             self.shape_label_font,
             getattr(shape, "label_font_family", DEFAULT_ANNOTATION_FONT),
         )
@@ -1491,6 +1664,8 @@ class Inspector(QScrollArea):
 
     def _set_shape_enabled(self, enabled: bool) -> None:
         self.shape_hint.setVisible(not enabled)
+        for row in getattr(self, "shape_detail_rows", ()):
+            row.setVisible(enabled)
         for widget in self.shape_widgets:
             widget.setEnabled(enabled)
 
@@ -1546,6 +1721,15 @@ class Inspector(QScrollArea):
     def _reveal_section(self, section: QWidget | None) -> None:
         if section is None:
             return
+        # Walk up to find the owning Section card so we can switch tabs & expand.
+        owner = section
+        while owner is not None and owner not in self._section_tab:
+            owner = owner.parentWidget()
+        if owner is not None:
+            tab_idx = self._section_tab[owner]
+            self.set_tab(tab_idx)
+            if isinstance(owner, Section) and owner.is_collapsed():
+                owner.set_collapsed(False)
 
         def scroll() -> None:
             if section.isHidden():
@@ -1595,6 +1779,8 @@ class Inspector(QScrollArea):
 
     def set_export_enabled(self, enabled: bool) -> None:
         self.png_btn.setEnabled(enabled)
+        self.tiff_btn.setEnabled(enabled)
         self.pdf_btn.setEnabled(enabled)
+        self.copy_img_btn.setEnabled(enabled)
         self.png_btn.setToolTip("" if enabled else "请先自动组图")
         self.pdf_btn.setToolTip("" if enabled else "请先自动组图")

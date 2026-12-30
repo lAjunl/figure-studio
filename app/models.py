@@ -147,6 +147,10 @@ class ArrowSettings:
     label_placement: str = "free"      # free | center | above | below | start | end
     label_offset_x_mm: float = 0.0
     label_offset_y_mm: float = -3.5
+    label_secondary: str = ""
+    label_secondary_placement: str = "below"   # free | center | above | below | start | end
+    label_secondary_offset_x_mm: float = 0.0
+    label_secondary_offset_y_mm: float = 0.0
 
 
 @dataclass
@@ -184,6 +188,8 @@ class GraphicShape:
     label_border_width_pt: float = 0.5
     label_padding_mm: float = 0.8
     label_rotate_with_shape: bool = False
+    label_align: str = "center"       # left | center | right
+    label_wrap: bool = True           # wrap inside shape width
 
 
 # ---------------------------------------------------------------------------

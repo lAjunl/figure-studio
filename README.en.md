@@ -26,7 +26,7 @@
 
 ![Figure Studio main window](docs/images/main-window.png)
 
-Figure Studio is a Windows desktop tool for composing scientific multi-panel figures. It imports images, lays them out in equal-height rows based on aspect ratio, adds `(a)(b)` panel labels, optional dashed borders, inter-panel arrows, free-form graphic annotations, and an English journal-style caption. Figures are exported as PNG or vector PDF. All layout units are millimetres, with a maximum canvas width of 210 mm (A4 width).
+Figure Studio is a Windows desktop tool for composing scientific multi-panel figures. It imports images, lays them out in equal-height rows based on aspect ratio, adds `(a)(b)` panel labels, optional dashed borders, dual-label arrows, standalone text boxes, free-form graphic annotations, and an English journal-style caption. Figures are exported as PNG, TIFF or vector PDF. All layout units are millimetres, with a maximum canvas width of 210 mm (A4 width).
 
 ## Download
 
@@ -55,11 +55,13 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 - Smart alignment guides: snap moving/resizing panels to other panels' edges and centers, equal spacing, and canvas edges/center, with blue guides and millimetre gap labels; hold `Alt` to bypass.
 - Non-destructive crop, auto white-border trim, ratio presets, per-panel content-type override.
 - Times New Roman panel labels, optional dashed borders, per-panel label toggle and override.
-- Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and styled labels.
-- 18 research-oriented graphic shapes with fill, border styles, rotation, flip, opacity, layering, and inside/outside text (selectable font, Chinese supported).
+- Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and simultaneous **primary + secondary multi-line labels**.
+- Standalone frameless **text box** (`textbox`) and 18 research-oriented graphic shapes with word/character wrapping, alignment, fill, border styles, rotation, flip, opacity, layering, and shape-to-shape/canvas smart alignment (`Alt` to bypass).
+- Pinned three-tab right inspector (`Layout` / `Annotate` / `Export`) with collapsible cards and contextual detail hiding.
+- Clipboard image paste (`Ctrl+V`), copy figure image, `Ctrl+O` and drag-and-drop `.figureproj` opening, periodic autosave & crash recovery, and orphan `_assets` cleanup on save.
 - Undo/redo covers inspector properties, captions, borders, layout, image import/delete/reorder; text typing and slider drags are coalesced into one step.
 - Optional English journal caption with prefix, title sentence, separator and trailing period.
-- PNG (selectable dpi, transparent background) and vector PDF export.
+- PNG (selectable dpi, transparent background), TIFF and vector PDF export with journal width/DPI presets (single/1.5/double column, 300/600 dpi).
 - `.figureproj` project files with a copied `_assets` image folder.
 
 ### Smart alignment

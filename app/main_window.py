@@ -1,6 +1,7 @@
 """Main window for Figure Studio."""
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -128,6 +129,18 @@ class MainWindow(QMainWindow):
         self._connect()
         self._refresh_all(fit=True)
         self._apply_compact_layout()
+
+        self._autosave_path = (
+            Path(os.environ.get("LOCALAPPDATA") or Path.home())
+            / "FigureStudio"
+            / "autosave.figureproj"
+        )
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(30_000)
+        self._autosave_timer.timeout.connect(self._run_autosave)
+        if not os.environ.get("FIGURESTUDIO_NO_AUTOSAVE"):
+            self._autosave_timer.start()
+            QTimer.singleShot(400, self._check_autosave_recovery)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -335,13 +348,16 @@ class MainWindow(QMainWindow):
 
         add("新建工程", "Ctrl+N", self.new_project)
         add("导入图片…", "Ctrl+I", self.import_images)
+        add("粘贴剪贴板图片", "Ctrl+V", self.paste_clipboard_image)
         file_menu.addSeparator()
-        add("打开工程…", "Ctrl+Shift+O", self.open_project)
+        add("打开工程…", "Ctrl+O", self.open_project)
         add("保存", "Ctrl+S", self.save_project)
         add("另存为…", "Ctrl+Shift+S", self.save_project_as)
         file_menu.addSeparator()
         add("导出 PNG…", "Ctrl+E", self.export_png)
+        add("导出 TIFF…", None, self.export_tiff)
         add("导出 PDF…", None, self.export_pdf)
+        add("复制图片到剪贴板", None, self.copy_figure_image)
         add("复制图注", "Ctrl+Shift+C", self.copy_caption)
         file_menu.addSeparator()
         add("退出", "Ctrl+Q", self.close)
@@ -858,9 +874,35 @@ class MainWindow(QMainWindow):
             self._add_paths(paths)
 
     def _on_files_dropped(self, paths: list[str]) -> None:
+        proj_files = [p for p in paths if Path(p).suffix.lower() == ".figureproj"]
+        if proj_files:
+            if self._confirm_discard():
+                self.load_project_file(proj_files[0])
+            return
         images = [p for p in paths if Path(p).suffix.lower() in IMAGE_EXTS]
         if images:
             self._add_paths(images)
+
+    def paste_clipboard_image(self) -> bool:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit,)) or (
+            focus is not None and focus.inherits("QPlainTextEdit")
+        ):
+            # Let text inputs handle their own Ctrl+V paste.
+            return False
+        image = QApplication.clipboard().image()
+        if image.isNull():
+            self.statusBar().showMessage("剪贴板中没有图片", 2500)
+            return False
+        paste_dir = self._autosave_path.parent / "pasted"
+        paste_dir.mkdir(parents=True, exist_ok=True)
+        path = paste_dir / f"pasted_{int(time.time() * 1000)}.png"
+        if not image.save(str(path), "PNG"):
+            self.statusBar().showMessage("无法保存剪贴板图片", 3000)
+            return False
+        self._add_paths([str(path)])
+        self.statusBar().showMessage("已从剪贴板粘贴图片", 3000)
+        return True
 
     def _add_paths(self, paths: list[str]) -> None:
         added: list[Panel] = []
@@ -1225,6 +1267,10 @@ class MainWindow(QMainWindow):
         if item is None:
             return
         arrow = item.settings
+        target = getattr(item, "_edit_label_target", "primary")
+        item._edit_label_target = "primary"
+        is_secondary = target == "secondary"
+        current_text = arrow.label_secondary if is_secondary else arrow.label
         if self._inline_editor is not None:
             self._inline_editor.deleteLater()
             self._inline_editor = None
@@ -1237,21 +1283,25 @@ class MainWindow(QMainWindow):
         font.setBold(arrow.label_bold)
         font.setItalic(arrow.label_italic)
         editor.setFont(font)
-        editor.setText(arrow.label)
-        editor.setPlaceholderText("箭头文字")
+        editor.setText(current_text)
+        editor.setPlaceholderText("下方箭头文字" if is_secondary else "箭头文字")
         editor.setStyleSheet(
             "QLineEdit { background: #FFFFFF; border: 1.5px solid #0071E3;"
             f" border-radius: 5px; padding: 2px 5px; color: {arrow.label_color}; }}"
         )
-        width = max(90, min(360, editor.fontMetrics().horizontalAdvance(arrow.label) + 46))
+        width = max(90, min(360, editor.fontMetrics().horizontalAdvance(current_text) + 46))
         editor.setFixedSize(width, 30)
 
-        has_label = item._has_label
-        anchor = item._label_box.center() if has_label else item._path.pointAtPercent(0.5)
+        has_label = item._has_label2 if is_secondary else item._has_label
+        anchor = (
+            (item._label2_box if is_secondary else item._label_box).center()
+            if has_label
+            else item._path.pointAtPercent(0.5)
+        )
         point = self.view.mapFromScene(anchor)
         editor.move(
             max(4, point.x() - width // 2),
-            max(4, point.y() - (15 if has_label else 30)),
+            max(4, point.y() - (15 if has_label else (0 if is_secondary else 30))),
         )
         editor.selectAll()
         editor.show()
@@ -1265,7 +1315,10 @@ class MainWindow(QMainWindow):
             done[0] = True
             if commit:
                 snapshot = self._snapshot_state()
-                arrow.label = editor.text().strip()
+                if is_secondary:
+                    arrow.label_secondary = editor.text().strip()
+                else:
+                    arrow.label = editor.text().strip()
                 self._push_undo(snapshot)
                 self._set_dirty(True)
             editor.hide()
@@ -1310,7 +1363,9 @@ class MainWindow(QMainWindow):
             return
         if kind not in SHAPE_LABELS:
             kind = "block"
-        if kind in ("bent", "curved", "cycle"):
+        if kind == "textbox":
+            width, height = 36.0, 14.0
+        elif kind in ("bent", "curved", "cycle"):
             width, height = 22.0, 22.0
         elif kind in ("bracket", "brace"):
             width, height = 11.0, 26.0
@@ -1329,18 +1384,35 @@ class MainWindow(QMainWindow):
         y += cascade
         x = max(0.0, min(self.project.layout.canvas_width_mm - width, x))
         y = max(0.0, y)
-        shape = GraphicShape(
-            kind=kind, x=round(x, 1), y=round(y, 1),
-            w=width, h=height,
-            label_color="#FFFFFF",
-        )
+        if kind == "textbox":
+            shape = GraphicShape(
+                kind="textbox", x=round(x, 1), y=round(y, 1),
+                w=width, h=height,
+                fill_enabled=False,
+                border_width_pt=0.0,
+                label="文本框",
+                label_color="#1D1D1F",
+                label_auto_color=True,
+                label_placement="inside",
+                label_align="center",
+                label_wrap=True,
+            )
+        else:
+            shape = GraphicShape(
+                kind=kind, x=round(x, 1), y=round(y, 1),
+                w=width, h=height,
+                label_color="#FFFFFF",
+            )
         snapshot = self._snapshot_state()
         self.project.shapes.append(shape)
         self._push_undo(snapshot)
         self._set_dirty(True)
         self._resync()
         self._select_scene_shape(shape.id)
-        self.statusBar().showMessage("已添加图形形状，可拖动、缩放和旋转", 4000)
+        if kind == "textbox":
+            self.statusBar().showMessage("已添加文本框，支持换行、缩放和旋转", 4000)
+        else:
+            self.statusBar().showMessage("已添加图形形状，可拖动、缩放和旋转", 4000)
 
     def _on_shape_geometry(
         self, shape_id: str, x: float, y: float, w: float, h: float, rotation: float
@@ -1454,12 +1526,16 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         png = menu.addAction("导出 PNG…")
+        tiff = menu.addAction("导出 TIFF…")
         pdf = menu.addAction("导出 PDF…")
         menu.addSeparator()
+        copy_img = menu.addAction("复制图片到剪贴板")
         copy = menu.addAction("复制图注")
         copy.setEnabled(bool(self.project.caption_text().strip()))
         png.triggered.connect(self.export_png)
+        tiff.triggered.connect(self.export_tiff)
         pdf.triggered.connect(self.export_pdf)
+        copy_img.triggered.connect(self.copy_figure_image)
         copy.triggered.connect(self.copy_caption)
         point = self.export_btn.mapToGlobal(QPoint(0, self.export_btn.height() + 4))
         menu.exec(point)
@@ -1468,6 +1544,9 @@ class MainWindow(QMainWindow):
         if kind == "caption":
             self.copy_caption()
             return
+        if kind == "copy_image":
+            self.copy_figure_image()
+            return
         self._do_export(kind, self)
 
     def _do_export(self, kind: str, parent=None) -> None:
@@ -1475,8 +1554,42 @@ class MainWindow(QMainWindow):
             return
         if kind == "png":
             self.export_png(parent)
+        elif kind == "tiff":
+            self.export_tiff(parent)
         else:
             self.export_pdf(parent)
+
+    def export_tiff(self, parent=None) -> None:
+        if not self.composed:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 TIFF", self._default_export_path(".tiff"), "TIFF 图片 (*.tiff *.tif)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith((".tiff", ".tif")):
+            path += ".tiff"
+        try:
+            exporter.export_tiff(
+                self.scene, path,
+                dpi=self.inspector.export_dpi(),
+                transparent=self.inspector.export_transparent(),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.statusBar().showMessage(f"已导出 {Path(path).name}", 6000)
+
+    def copy_figure_image(self) -> None:
+        if not self.composed:
+            return
+        image = exporter.render_image(
+            self.scene,
+            dpi=self.inspector.export_dpi(),
+            transparent=self.inspector.export_transparent(),
+        )
+        QApplication.clipboard().setImage(image)
+        self.statusBar().showMessage("已复制图片到剪贴板", 3000)
 
     def _default_export_path(self, suffix: str) -> str:
         stem = self.project_path.stem if self.project_path else "figure"
@@ -1666,9 +1779,45 @@ class MainWindow(QMainWindow):
             return False
         self.project_path = path
         self._last_dir = str(path.parent)
+        self._clear_autosave()
         self._set_dirty(False)
         self.statusBar().showMessage(f"已保存 {path.name}", 5000)
         return True
+
+    def _run_autosave(self) -> None:
+        if not self._dirty or not self.project.panels:
+            return
+        try:
+            self._autosave_path.parent.mkdir(parents=True, exist_ok=True)
+            self.project.composed = bool(self.composed)
+            project_io.save_project(self.project, self._autosave_path)
+        except Exception:
+            pass
+
+    def _clear_autosave(self) -> None:
+        try:
+            if self._autosave_path.exists():
+                self._autosave_path.unlink()
+        except OSError:
+            pass
+
+    def _check_autosave_recovery(self) -> None:
+        if self._dirty or self.project.panels or not self._autosave_path.exists():
+            return
+        reply = QMessageBox.question(
+            self,
+            "恢复未保存的工程",
+            "检测到上次未保存的自动备份，是否恢复？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if reply == QMessageBox.Yes:
+            self.load_project_file(self._autosave_path)
+            self.project_path = None
+            self._set_dirty(True)
+            self.statusBar().showMessage("已恢复自动备份，请及时另存为", 6000)
+        else:
+            self._clear_autosave()
 
     # ------------------------------------------------------------------
     # misc
@@ -1699,20 +1848,23 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event) -> None:
         urls = event.mimeData().urls()
-        if any(u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in IMAGE_EXTS for u in urls):
+        allowed = IMAGE_EXTS | {".figureproj"}
+        if any(u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in allowed for u in urls):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
+        allowed = IMAGE_EXTS | {".figureproj"}
         paths = [
             u.toLocalFile() for u in event.mimeData().urls()
-            if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in IMAGE_EXTS
+            if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in allowed
         ]
         if paths:
-            self._add_paths(paths)
+            self._on_files_dropped(paths)
             event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
+            self._clear_autosave()
             event.accept()
         else:
             event.ignore()

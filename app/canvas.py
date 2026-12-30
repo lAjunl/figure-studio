@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .arrow_router import inflate, nearest_anchor, route_arrow
-from .graphic_arrows import GraphicShapeItem, annotation_font
+from .graphic_arrows import GraphicShapeItem, annotation_font, text_path
 from .layout import Rect
 from .models import BorderSettings, LabelSettings, Panel, Project
 
@@ -310,6 +310,10 @@ class ArrowItem(QGraphicsItem):
         self._label_path = QPainterPath()
         self._label_box = QRectF()
         self._has_label = False
+        self._label2_path = QPainterPath()
+        self._label2_box = QRectF()
+        self._has_label2 = False
+        self._edit_label_target = "primary"
         self._from_override: tuple[str, float] | None = None
         self._to_override: tuple[str, float] | None = None
         self.from_side_used = "left"
@@ -458,33 +462,28 @@ class ArrowItem(QGraphicsItem):
             path.lineTo(b)
         return path
 
-    def _build_label(self) -> None:
-        self._has_label = False
-        self._label_path = QPainterPath()
-        self._label_box = QRectF()
-        text = self.settings.label.strip()
-        if not text:
-            return
+    def _build_one_label(
+        self, text: str, placement: str, offset_x: float, offset_y: float
+    ) -> tuple[bool, QPainterPath, QRectF]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return False, QPainterPath(), QRectF()
 
-        font = annotation_font(
-            getattr(self.settings, "label_font_family", "Times New Roman")
+        path = text_path(
+            cleaned,
+            self.settings.label_font_size_pt,
+            self.settings.label_bold,
+            self.settings.label_italic,
+            getattr(self.settings, "label_font_family", "Times New Roman"),
+            align="center",
         )
-        font.setPixelSize(100)
-        font.setBold(self.settings.label_bold)
-        font.setItalic(self.settings.label_italic)
-        path = QPainterPath()
-        path.addText(0.0, 0.0, font, text)
-        em_mm = self.settings.label_font_size_pt * MM_PER_INCH / 72.0
-        transform = QTransform()
-        transform.scale(em_mm / 100.0, em_mm / 100.0)
-        path = transform.map(path)
-        bounds = path.boundingRect()
-        path.translate(-bounds.left(), -bounds.top())
+        if path.isEmpty():
+            return False, QPainterPath(), QRectF()
 
         pad = max(0.0, self.settings.label_padding_mm)
-        box_w = path.boundingRect().width() + pad * 2
-        box_h = path.boundingRect().height() + pad * 2
-        placement = getattr(self.settings, "label_placement", "free")
+        bounds = path.boundingRect()
+        box_w = bounds.width() + pad * 2
+        box_h = bounds.height() + pad * 2
         if not self._base_path.isEmpty():
             if placement == "start":
                 base = self._base_path.pointAtPercent(0.12)
@@ -495,26 +494,34 @@ class ArrowItem(QGraphicsItem):
         else:
             base = self._p0
         if placement == "above":
-            center = base + QPointF(
-                self.settings.label_offset_x_mm,
-                -box_h / 2 - 1.5 + self.settings.label_offset_y_mm,
-            )
+            center = base + QPointF(offset_x, -box_h / 2 - 1.5 + offset_y)
         elif placement == "below":
-            center = base + QPointF(
-                self.settings.label_offset_x_mm,
-                box_h / 2 + 1.5 + self.settings.label_offset_y_mm,
-            )
+            center = base + QPointF(offset_x, box_h / 2 + 1.5 + offset_y)
         elif placement == "center":
-            center = base + QPointF(self.settings.label_offset_x_mm, 0)
+            center = base + QPointF(offset_x, 0)
         else:
-            center = base + QPointF(
-                self.settings.label_offset_x_mm, self.settings.label_offset_y_mm
-            )
+            center = base + QPointF(offset_x, offset_y)
         box = QRectF(center.x() - box_w / 2, center.y() - box_h / 2, box_w, box_h)
         path.translate(box.left() + pad, box.top() + pad)
-        self._label_path = path
-        self._label_box = box
-        self._has_label = True
+        return True, path, box
+
+    def _build_label(self) -> None:
+        s = self.settings
+        self._has_label, self._label_path, self._label_box = self._build_one_label(
+            s.label,
+            getattr(s, "label_placement", "free"),
+            s.label_offset_x_mm,
+            s.label_offset_y_mm,
+        )
+        self._has_label2, self._label2_path, self._label2_box = self._build_one_label(
+            getattr(s, "label_secondary", ""),
+            getattr(s, "label_secondary_placement", "below"),
+            getattr(s, "label_secondary_offset_x_mm", 0.0),
+            getattr(s, "label_secondary_offset_y_mm", 0.0),
+        )
+
+    def _any_label(self) -> bool:
+        return self._has_label or self._has_label2
 
     def boundingRect(self) -> QRectF:
         rect = self._path.boundingRect()
@@ -522,10 +529,13 @@ class ArrowItem(QGraphicsItem):
         width = max(0.75, self.settings.width_pt * MM_PER_INCH / 72.0)
         pad = max(size, width + 3.0)
         rect = rect.adjusted(-pad, -pad, pad, pad)
-        if self._has_label:
+        if self._any_label():
             border = max(0.0, self.settings.label_border_width_pt * MM_PER_INCH / 72.0)
-            pad = border + 0.5
-            rect = rect.united(self._label_box.adjusted(-pad, -pad, pad, pad))
+            lpad = border + 0.5
+            if self._has_label:
+                rect = rect.united(self._label_box.adjusted(-lpad, -lpad, lpad, lpad))
+            if self._has_label2:
+                rect = rect.united(self._label2_box.adjusted(-lpad, -lpad, lpad, lpad))
         return rect
 
     def shape(self) -> QPainterPath:
@@ -536,16 +546,18 @@ class ArrowItem(QGraphicsItem):
         hit = stroker.createStroke(self._path)
         if self._has_label:
             hit.addRect(self._label_box.adjusted(-0.4, -0.4, 0.4, 0.4))
+        if self._has_label2:
+            hit.addRect(self._label2_box.adjusted(-0.4, -0.4, 0.4, 0.4))
         return hit
 
-    def _draw_label(self, painter: QPainter) -> None:
-        if not self._has_label:
-            return
+    def _draw_one_label(
+        self, painter: QPainter, path: QPainterPath, box: QRectF
+    ) -> None:
         s = self.settings
         radius = 0.8
         painter.setBrush(QColor(s.label_background))
         painter.setPen(Qt.NoPen)
-        painter.drawRoundedRect(self._label_box, radius, radius)
+        painter.drawRoundedRect(box, radius, radius)
 
         border_width = max(0.03, s.label_border_width_pt * MM_PER_INCH / 72.0)
         style = s.label_border_style
@@ -560,11 +572,17 @@ class ArrowItem(QGraphicsItem):
             }.get(style, Qt.SolidLine))
             painter.setPen(pen)
             painter.setBrush(Qt.NoBrush)
-            painter.drawRoundedRect(self._label_box, radius, radius)
+            painter.drawRoundedRect(box, radius, radius)
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(s.label_color))
-        painter.drawPath(self._label_path)
+        painter.drawPath(path)
+
+    def _draw_label(self, painter: QPainter) -> None:
+        if self._has_label:
+            self._draw_one_label(painter, self._label_path, self._label_box)
+        if self._has_label2:
+            self._draw_one_label(painter, self._label2_path, self._label2_box)
 
     # -- painting ---------------------------------------------------------
     def _draw_head(self, painter: QPainter, tip: QPointF, direction: QPointF) -> None:
@@ -664,13 +682,18 @@ class ArrowLabelItem(QGraphicsItem):
         self.update()
 
     def boundingRect(self) -> QRectF:
-        if not self.arrow._has_label:
+        if not self.arrow._any_label():
             return QRectF()
+        rect = QRectF()
+        if self.arrow._has_label:
+            rect = self.arrow._label_box
+        if self.arrow._has_label2:
+            rect = self.arrow._label2_box if rect.isEmpty() else rect.united(self.arrow._label2_box)
         pad = 0.8
-        return self.arrow._label_box.adjusted(-pad, -pad, pad, pad)
+        return rect.adjusted(-pad, -pad, pad, pad)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:
-        if self.arrow._has_label:
+        if self.arrow._any_label():
             self.arrow._draw_label(painter)
 
     def mousePressEvent(self, event) -> None:
@@ -684,6 +707,14 @@ class ArrowLabelItem(QGraphicsItem):
     def mouseDoubleClickEvent(self, event) -> None:
         views = self.scene().views() if self.scene() is not None else []
         if views and hasattr(views[0], "arrowEditRequested"):
+            pos = event.pos()
+            if (
+                self.arrow._has_label2
+                and self.arrow._label2_box.adjusted(-0.8, -0.8, 0.8, 0.8).contains(pos)
+            ):
+                self.arrow._edit_label_target = "secondary"
+            else:
+                self.arrow._edit_label_target = "primary"
             views[0].arrowEditRequested.emit(self.arrow.settings.id)
             event.accept()
             return
@@ -1367,7 +1398,74 @@ class FigureView(QGraphicsView):
         c, s = math.cos(angle), math.sin(angle)
         return QPointF(point.x() * c - point.y() * s, point.x() * s + point.y() * c)
 
-    def _update_shape_action(self, pos: QPointF, keep_ratio: bool = False) -> None:
+    def _other_shape_rects(
+        self, exclude_id: str
+    ) -> list[tuple[float, float, float, float]]:
+        out: list[tuple[float, float, float, float]] = []
+        for shape_id, item in self.scene().shape_items.items():
+            if shape_id == exclude_id:
+                continue
+            sx, sy, sw, sh, _rot = item.scene_geometry()
+            out.append((sx, sy, sw, sh))
+        return out
+
+    def _snap_shape_move(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        item: GraphicShapeItem,
+        state: dict,
+        allow_smart: bool = True,
+    ) -> tuple[float, float]:
+        if not self.smart_guides:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return round(raw_x * 2) / 2, round(raw_y * 2) / 2
+        if not allow_smart:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return round(raw_x * 2) / 2, round(raw_y * 2) / 2
+
+        threshold = self._threshold_mm()
+        prev_x = state.get("snap_x")
+        prev_y = state.get("snap_y")
+        # Snap shape-to-shape and shape-to-canvas only (ignore image panels).
+        others = self._other_shape_rects(item.settings.id)
+        xs = [
+            c for c in self._collect_move_x(raw_x, raw_y, w, h, others)
+            if self._choice_allowed(c, raw_x, prev_x, threshold)
+        ]
+        ys = [
+            c for c in self._collect_move_y(raw_x, raw_y, w, h, others)
+            if self._choice_allowed(c, raw_y, prev_y, threshold)
+        ]
+        xs.sort(key=lambda c: self._choice_score(c, prev_x))
+        ys.sort(key=lambda c: self._choice_score(c, prev_y))
+
+        cx = xs[0] if xs else None
+        cy = ys[0] if ys else None
+        x = cx.value if cx is not None else round(raw_x * 2) / 2
+        y = cy.value if cy is not None else round(raw_y * 2) / 2
+
+        guides: list[_AlignGuide] = []
+        spacings: list[_SpacingGuide] = []
+        for choice in (cx, cy):
+            if choice is None:
+                continue
+            g, s = self._guides_from_choice(choice, (x, y, w, h))
+            guides.extend(g)
+            spacings.extend(s)
+        self._align_guides = guides
+        self._spacing_guides = spacings
+        state["snap_x"] = cx.value if cx is not None else None
+        state["snap_y"] = cy.value if cy is not None else None
+        return x, y
+
+    def _update_shape_action(
+        self, pos: QPointF, keep_ratio: bool = False, allow_smart: bool = True
+    ) -> None:
         state = self._shape_action
         if state is None:
             return
@@ -1377,8 +1475,11 @@ class FigureView(QGraphicsView):
         if state["kind"] == "move":
             dx = scene_pos.x() - state["start"].x()
             dy = scene_pos.y() - state["start"].y()
-            x = round((state["orig"][0] + dx) * 2) / 2
-            y = round((state["orig"][1] + dy) * 2) / 2
+            raw_x = state["orig"][0] + dx
+            raw_y = state["orig"][1] + dy
+            x, y = self._snap_shape_move(
+                raw_x, raw_y, w, h, item, state, allow_smart=allow_smart
+            )
             item.set_preview_geometry(x, y, w, h, rotation)
         elif state["kind"] == "resize":
             vector = scene_pos - state["anchor"]
@@ -1415,6 +1516,7 @@ class FigureView(QGraphicsView):
         x, y, w, h, rotation = item.scene_geometry()
         self._shape_action = None
         self._active_handle = None
+        self._clear_snap_guides()
         self.viewport().unsetCursor()
         self.viewport().update()
         self.shapeGeometryChanged.emit(
@@ -1429,6 +1531,7 @@ class FigureView(QGraphicsView):
         item.sync_from_model(item.settings, self.margin_mm)
         self._shape_action = None
         self._active_handle = None
+        self._clear_snap_guides()
         self.viewport().update()
 
     # -- smart alignment --------------------------------------------------
@@ -2332,7 +2435,9 @@ class FigureView(QGraphicsView):
             return
         if self._shape_action is not None:
             self._update_shape_action(
-                event.position(), bool(event.modifiers() & Qt.ShiftModifier)
+                event.position(),
+                bool(event.modifiers() & Qt.ShiftModifier),
+                allow_smart=not bool(event.modifiers() & Qt.AltModifier),
             )
             event.accept()
             return

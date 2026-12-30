@@ -66,4 +66,18 @@ def save_project(project: Project, file_path: str | Path) -> Path:
     tmp = file_path.with_suffix(file_path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(file_path)
+
+    # Prune orphaned files inside this project's own _assets directory.
+    if assets_dir.exists() and assets_dir.is_dir():
+        referenced: set[Path] = set()
+        for entry in data.get("panels", []):
+            p = entry.get("path", "")
+            if p:
+                referenced.add((base / p).resolve() if not Path(p).is_absolute() else Path(p).resolve())
+        for child in assets_dir.iterdir():
+            if child.is_file() and child.resolve() not in referenced:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
     return file_path

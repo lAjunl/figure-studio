@@ -47,8 +47,9 @@ def main() -> int:
     item = win.scene.panel_items[win.project.panels[0].id]
 
     def move(point) -> None:
+        local = QPointF(point)
         event = QMouseEvent(
-            QEvent.MouseMove, QPointF(point), Qt.NoButton, Qt.NoButton, Qt.NoModifier
+            QEvent.MouseMove, local, local, Qt.NoButton, Qt.NoButton, Qt.NoModifier
         )
         QApplication.sendEvent(win.view.viewport(), event)
         app.processEvents()

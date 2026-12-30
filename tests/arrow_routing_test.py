@@ -111,8 +111,9 @@ def main() -> int:
     before = (arrow.from_side, arrow.from_t)
     QTest.mousePress(win.view.viewport(), Qt.LeftButton, Qt.NoModifier, start)
     app.processEvents()
+    local_end = QPointF(end)
     event = QMouseEvent(
-        QEvent.MouseMove, QPointF(end), Qt.NoButton, Qt.LeftButton, Qt.NoModifier
+        QEvent.MouseMove, local_end, local_end, Qt.NoButton, Qt.LeftButton, Qt.NoModifier
     )
     QApplication.sendEvent(win.view.viewport(), event)
     app.processEvents()

@@ -1,6 +1,6 @@
 # Figure Studio 开发文档
 
-更新日期：2026-12-30（1.1.0 图片智能对齐）
+更新日期：2026-12-30（1.2.0 双文字箭头、多行换行、文本框与三页签检查器）
 仓库根目录：`figure-studio/`
 
 本文档记录项目定位、架构、数据模型、布局与画布实现、测试方式和已知边界，面向继续开发或接手维护的人。用户操作说明见 [USER_GUIDE.md](USER_GUIDE.md)。
@@ -52,11 +52,11 @@ app/
   content.py            图像内容分类、视觉权重
   canvas.py             PanelItem、ArrowItem、FigureScene、FigureView（全部画布交互）
   arrow_router.py       箭头避让路由、端口选择、跨线辅助
-  graphic_arrows.py     18 种图形形状路径、文字与 GraphicShapeItem
-  inspector.py          右侧全部设置卡片与箭头/图注/导出
+  graphic_arrows.py     文本框 + 18 种图形形状路径、多行自动折行 text_path() 与 GraphicShapeItem
+  inspector.py          右侧三页签（排版/标注/导出）、折叠卡片与上下文按需显示
   panel_list.py         左侧列表、缩略图、拖拽排序、逐行删除
-  exporter.py           PNG/PDF 导出，与预览共用 scene
-  project_io.py         工程 JSON 与 _assets 图片归档
+  exporter.py           PNG/TIFF/PDF 导出与剪贴板渲染，与预览共用 scene
+  project_io.py         工程 JSON、_assets 图片归档与孤立素材清理
   preview.py            预览窗口
   help_dialog.py        使用帮助、关于窗口与外部链接
   version.py            版本、作者、仓库地址等元数据
@@ -97,7 +97,9 @@ LICENSE                 MIT
 - `aspect_locked`、`fit_mode`（contain/cover）
 - `crop = [x, y, w, h]`：归一化裁剪矩形（0–1），非破坏性，原图不动；`aspect` 按裁剪后的有效像素计算
 
-`ArrowSettings`：起止 panel id、起止边与边内位置 `from_t/to_t`（0–1）、走线、曲率、自动避让 `avoid_obstacles`、跨线隆起 `line_hop`/`hop_radius_mm`、颜色、线宽、虚线、箭头形状/大小、起点箭头、文字内容与全部文字样式（字体 `label_font_family`/字号/颜色/粗斜体/背景/边框/偏移），以及文字位置 `label_placement`（free/center/above/below/start/end）。旧工程没有 `from_t/to_t` 时按边中点 0.5 处理，没有 `label_font_family` 时默认 Times New Roman。
+`ArrowSettings`：起止 panel id、起止边与边内位置 `from_t/to_t`（0–1）、走线、曲率、自动避让 `avoid_obstacles`、跨线隆起 `line_hop`/`hop_radius_mm`、颜色、线宽、虚线、箭头形状/大小、起点箭头、主文字内容 `label` 及全部文字样式（字体 `label_font_family`/字号/颜色/粗斜体/背景/边框/偏移），主文字位置 `label_placement`（free/center/above/below/start/end），以及副文字 `label_secondary` / `label_secondary_placement`（默认 `below`）/ `label_secondary_offset_x_mm` / `label_secondary_offset_y_mm`（与主文字共用样式，支持同时显示与多行换行）。旧工程没有 `from_t/to_t` 时按边中点 0.5 处理，没有 `label_font_family` 时默认 Times New Roman，没有 `label_secondary` 时默认空字符串。
+
+`GraphicShape`：除 18 种原有形状外新增 `textbox`（默认无填充无边框、深色字）；新增 `label_align`（left/center/right，默认 `center`）与 `label_wrap`（默认 `True`），支持 `\n` 手动换行及按形状宽度中英文自动折行。
 
 `GraphicShape`：`kind`（块箭头、矩形、圆角矩形、椭圆、三角形、菱形、六边形、平行四边形、圆柱、文档、括号、花括号）、`x/y/w/h`（内容坐标 mm）、`rotation`、`flip_h`、`fill_enabled/fill_color`、`border_color/border_width_pt/border_style`、`opacity`、`on_top`，以及文字字段（`label`、字体 `label_font_family`、位置、偏移、字号、颜色、自动对比色、粗斜体、背景、边框、是否随形状旋转）。它不绑定图片，不参与走线或避让。
 

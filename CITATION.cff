@@ -4,11 +4,11 @@ title: "Figure Studio"
 abstract: >-
   A Windows desktop tool for composing scientific multi-panel figures:
   content-aware layout, panel labels, borders, arrows, graphic annotations,
-  optional journal captions, and PNG/PDF export.
+  optional journal captions, and PNG/TIFF/PDF export.
 authors:
   - name: "lAjunl"
     website: "https://github.com/lAjunl"
-version: "1.1.0"
+version: "1.2.0"
 date-released: "2026-12-30"
 license: MIT
 repository-code: "https://github.com/lAjunl/figure-studio"

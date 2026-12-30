@@ -5,7 +5,8 @@ from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAni
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QColorDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QPushButton, QSizePolicy, QSlider, QToolButton, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSizePolicy, QSlider, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -24,11 +25,19 @@ class Card(QFrame):
 
 
 class Section(Card):
-    """A titled settings card used in the inspector."""
+    """A titled (optionally collapsible) settings card used in the inspector."""
 
-    def __init__(self, title: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        title: str,
+        parent: QWidget | None = None,
+        collapsible: bool = False,
+        collapsed: bool = False,
+    ):
         super().__init__(parent)
         self._grid_rows = 0
+        self._collapsible = collapsible
+        self._collapsed = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 11, 14, 13)
         layout.setSpacing(9)
@@ -40,19 +49,61 @@ class Section(Card):
         header.addWidget(self.title_label)
         header.addStretch(1)
         self.header_extra = header
+
+        self._toggle_btn: QToolButton | None = None
+        if collapsible:
+            btn = QToolButton()
+            btn.setText("▾")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedSize(22, 22)
+            btn.setStyleSheet(
+                "QToolButton { border: none; background: transparent; "
+                f"color: {theme.TEXT_2}; font-size: 13px; border-radius: 5px; }}"
+                "QToolButton:hover { background: #EFEFF2; color: #1D1D1F; }"
+            )
+            btn.clicked.connect(lambda: self.set_collapsed(not self._collapsed))
+            header.addWidget(btn)
+            self._toggle_btn = btn
+            self.title_label.setCursor(Qt.PointingHandCursor)
+            self.title_label.mousePressEvent = (
+                lambda event: self.set_collapsed(not self._collapsed)
+                if event.button() == Qt.LeftButton else None
+            )
+
         layout.addLayout(header)
+
+        self._content = QWidget()
+        self._content_layout = QVBoxLayout(self._content)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.setSpacing(8)
 
         self.grid = QGridLayout()
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(10)
         self.grid.setVerticalSpacing(8)
         self.grid.setColumnStretch(1, 1)
-        layout.addLayout(self.grid)
+        self._content_layout.addLayout(self.grid)
 
+        layout.addWidget(self._content)
         self._layout = layout
+        if collapsible and collapsed:
+            self.set_collapsed(True)
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self._collapsed = bool(collapsed)
+        self._content.setVisible(not self._collapsed)
+        if self._toggle_btn is not None:
+            self._toggle_btn.setText("▸" if self._collapsed else "▾")
 
     def add_header_widget(self, widget: QWidget) -> None:
-        self.header_extra.addWidget(widget)
+        if self._toggle_btn is not None:
+            idx = max(0, self.header_extra.count() - 1)
+            self.header_extra.insertWidget(idx, widget)
+        else:
+            self.header_extra.addWidget(widget)
 
     def add_field(self, label: str, widget: QWidget, hint: str | None = None) -> QWidget:
         row = QWidget()
@@ -91,7 +142,25 @@ class Section(Card):
         self._grid_rows += 1
 
     def add_widget(self, widget: QWidget) -> None:
-        self._layout.addWidget(widget)
+        self._content_layout.addWidget(widget)
+
+
+class MultiLineEdit(QPlainTextEdit):
+    """Compact multi-line input compatible with QLineEdit's text()/setText()."""
+
+    def __init__(self, placeholder: str = "", height: int = 58, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setPlaceholderText(placeholder)
+        self.setTabChangesFocus(True)
+        self.setFixedHeight(height)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, value: str) -> None:
+        if self.toPlainText() == value:
+            return
+        self.setPlainText(value)
 
 
 class Divider(QFrame):

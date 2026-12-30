@@ -22,6 +22,7 @@ TESTS = [
     "graphic_arrow_test.py",
     "help_test.py",
     "regression_101_test.py",
+    "annotations_120_test.py",
     "ui_audit.py",
 ]
 
@@ -29,6 +30,7 @@ TESTS = [
 def main() -> int:
     env = dict(os.environ)
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("FIGURESTUDIO_NO_AUTOSAVE", "1")
     failures: list[str] = []
     for name in TESTS:
         path = ROOT / "tests" / name

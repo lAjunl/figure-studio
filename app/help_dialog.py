@@ -314,10 +314,12 @@ HELP_SECTIONS: list[tuple[str, str, str]] = [
           <tr><th>快捷键</th><th>功能</th></tr>
           <tr><td class="key"><code>Ctrl+N</code></td><td>新建工程</td></tr>
           <tr><td class="key"><code>Ctrl+I</code></td><td>导入图片</td></tr>
-          <tr><td class="key"><code>Ctrl+Shift+O</code></td><td>打开工程</td></tr>
+          <tr><td class="key"><code>Ctrl+V</code></td><td>粘贴剪贴板图片</td></tr>
+          <tr><td class="key"><code>Ctrl+O</code></td><td>打开工程（也支持拖入 .figureproj）</td></tr>
           <tr><td class="key"><code>Ctrl+S</code></td><td>保存工程</td></tr>
           <tr><td class="key"><code>Ctrl+Shift+S</code></td><td>另存为</td></tr>
           <tr><td class="key"><code>Ctrl+E</code></td><td>导出 PNG</td></tr>
+          <tr><td class="key"><code>Ctrl+Shift+C</code></td><td>复制图注</td></tr>
           <tr><td class="key"><code>Ctrl+Z</code></td><td>撤销</td></tr>
           <tr><td class="key"><code>Ctrl+Shift+Z</code></td><td>重做</td></tr>
           <tr><td class="key"><code>Delete</code></td><td>删除选中的箭头或图形形状</td></tr>

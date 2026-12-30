@@ -23,8 +23,9 @@ from smoke_test import make_samples  # noqa: E402
 def drag(view, start: QPointF, end: QPoint) -> None:
     vp = view.viewport()
     QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, start.toPoint())
+    local_end = QPointF(end)
     event = QMouseEvent(
-        QEvent.MouseMove, QPointF(end), Qt.NoButton, Qt.LeftButton, Qt.NoModifier
+        QEvent.MouseMove, local_end, local_end, Qt.NoButton, Qt.LeftButton, Qt.NoModifier
     )
     QApplication.sendEvent(vp, event)
     QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, end)
@@ -79,7 +80,7 @@ def main() -> int:
     for handle, cursor in expected.items():
         point = win.view._shape_handles_view(item)[handle]
         event = QMouseEvent(
-            QEvent.MouseMove, point, Qt.NoButton, Qt.NoButton, Qt.NoModifier
+            QEvent.MouseMove, point, point, Qt.NoButton, Qt.NoButton, Qt.NoModifier
         )
         QApplication.sendEvent(win.view.viewport(), event)
         app.processEvents()
