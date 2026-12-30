@@ -100,6 +100,7 @@ class LayoutSettings:
     grid_cols: int = 2
     grid_fit: str = "contain"         # contain | cover
     grid_cell_height_mm: float = 0.0  # 0 -> derive from mean aspect
+    smart_guides: bool = True         # align/space guides while dragging panels
 
 
 @dataclass

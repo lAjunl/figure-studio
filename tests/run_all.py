@@ -15,6 +15,7 @@ TESTS = [
     "arrow_canvas_test.py",
     "arrow_label_demo.py",
     "manual_layout_test.py",
+    "smart_alignment_test.py",
     "hover_test.py",
     "crop_test.py",
     "arrow_routing_test.py",

@@ -3,6 +3,9 @@ contact_links:
   - name: 使用手册
     url: https://github.com/lAjunl/figure-studio/blob/main/docs/USER_GUIDE.md
     about: 导入、排版、箭头、图形形状、图注和导出的完整说明
+  - name: 支持说明
+    url: https://github.com/lAjunl/figure-studio/blob/main/SUPPORT.md
+    about: 获取帮助、报告问题和功能建议的入口
   - name: 下载最新版本
     url: https://github.com/lAjunl/figure-studio/releases/latest
     about: 获取最新 exe 和更新日志

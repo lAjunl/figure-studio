@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QPointF, QRectF, Qt, QVariantAnimation, Signal,
@@ -22,6 +23,38 @@ from .models import BorderSettings, LabelSettings, Panel, Project
 
 MM_PER_INCH = 25.4
 PX_PER_MM_96 = 96.0 / MM_PER_INCH
+
+
+@dataclass
+class _AlignGuide:
+    """A single alignment line, in content millimetres."""
+    axis: str                      # "x": vertical line at x, "y": horizontal at y
+    pos: float
+    lo: float | None = None        # None means span the whole canvas
+    hi: float | None = None
+    kind: str = "edge"             # edge | center | canvas
+
+
+@dataclass
+class _SpacingGuide:
+    """An equal-spacing dimension marker, in content millimetres."""
+    axis: str                      # "x": horizontal gap, "y": vertical gap
+    start: float
+    end: float
+    pos: float                     # perpendicular position of the marker
+    text: str
+
+
+@dataclass
+class _SnapChoice:
+    value: float
+    distance: float
+    priority: int                  # 0 spacing, 1 object, 2 canvas
+    target_rect: tuple[float, float, float, float] | None = None
+    guide_axis: str | None = None
+    guide_pos: float = 0.0
+    guide_kind: str = "edge"
+    spacings: list[_SpacingGuide] = field(default_factory=list)
 
 
 class PanelItem(QGraphicsItem):
@@ -863,6 +896,12 @@ class FigureView(QGraphicsView):
         self._connect_target: PanelItem | None = None
         self.margin_mm = 0.0
         self.canvas_width_mm = 180.0
+        self.smart_guides = True
+        self._align_guides: list[_AlignGuide] = []
+        self._spacing_guides: list[_SpacingGuide] = []
+        self._guide_font = QFont(theme.ui_font_family())
+        self._guide_font.setPointSizeF(8.5)
+        self._guide_font.setWeight(QFont.DemiBold)
         self._manual_action: dict | None = None
         self._geometry_anim: QVariantAnimation | None = None
         self._animating = False
@@ -972,8 +1011,19 @@ class FigureView(QGraphicsView):
 
     def set_manual_mode(self, manual: bool) -> None:
         self.manual_mode = manual
+        self._clear_snap_guides()
         self._clear_handle_states()
         self.viewport().update()
+
+    def set_smart_guides(self, enabled: bool) -> None:
+        self.smart_guides = bool(enabled)
+        if not self.smart_guides:
+            self._clear_snap_guides()
+            self.viewport().update()
+
+    def _clear_snap_guides(self) -> None:
+        self._align_guides = []
+        self._spacing_guides = []
 
     # -- handle hover -----------------------------------------------------
     def _selected_arrow_item(self) -> ArrowItem | None:
@@ -1185,23 +1235,35 @@ class FigureView(QGraphicsView):
             "h": item.rect.height(),
             "fit": item.fit,
             "changed": False,
+            "snap_x": None,
+            "snap_y": None,
         }
+        self._clear_snap_guides()
         self.setCursor(Qt.ClosedHandCursor)
 
     def _start_manual_resize(self, item: PanelItem, corner: str, pos: QPointF) -> None:
+        x = item.pos().x() - self.margin_mm
+        y = item.pos().y() - self.margin_mm
+        w = item.rect.width()
+        h = item.rect.height()
         self._manual_action = {
             "kind": "resize",
             "item": item,
             "corner": corner,
             "start": self.mapToScene(pos.toPoint()),
-            "x": item.pos().x() - self.margin_mm,
-            "y": item.pos().y() - self.margin_mm,
-            "w": item.rect.width(),
-            "h": item.rect.height(),
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
             "fit": item.fit,
             "panel": item.panel,
             "changed": False,
+            "snap_x": None,
+            "snap_y": None,
+            "start_edge_x": x + w if "r" in corner else x,
+            "start_edge_y": y + h if "b" in corner else y,
         }
+        self._clear_snap_guides()
         self.setCursor(Qt.SizeFDiagCursor)
 
     # -- arrow anchor handles ---------------------------------------------
@@ -1369,36 +1431,507 @@ class FigureView(QGraphicsView):
         self._active_handle = None
         self.viewport().update()
 
-    def _snap(self, x: float, y: float, w: float, h: float, item: PanelItem) -> tuple[float, float]:
-        grid = 1.0
-        snap = 1.6
-        x = round(x / grid) * grid
-        y = round(y / grid) * grid
-        width = self.canvas_width_mm
-        if abs(x) < snap:
-            x = 0.0
-        if abs(x + w - width) < snap:
-            x = width - w
-        for other in self.scene().panel_items.values():
-            if other is item:
+    # -- smart alignment --------------------------------------------------
+    def _threshold_mm(self) -> float:
+        scale = PX_PER_MM_96 * max(0.1, self._zoom)
+        return max(0.8, min(2.5, 6.0 / scale))
+
+    def _other_panel_rects(
+        self, exclude_id: str
+    ) -> list[tuple[float, float, float, float]]:
+        margin = self.margin_mm
+        out: list[tuple[float, float, float, float]] = []
+        for pid, item in self.scene().panel_items.items():
+            if pid == exclude_id:
                 continue
-            ox = other.pos().x() - self.margin_mm
-            oy = other.pos().y() - self.margin_mm
-            ow = other.rect.width()
-            oh = other.rect.height()
-            for target in (ox, ox + ow):
-                if abs(x - target) < snap:
-                    x = target
-                if abs(x + w - target) < snap:
-                    x = target - w
-            for target in (oy, oy + oh):
-                if abs(y - target) < snap:
-                    y = target
-                if abs(y + h - target) < snap:
-                    y = target - h
-        x = max(0.0, min(x, width - w))
-        y = max(0.0, y)
+            out.append((
+                item.pos().x() - margin,
+                item.pos().y() - margin,
+                item.rect.width(),
+                item.rect.height(),
+            ))
+        return out
+
+    def _in_bounds(self, x: float, y: float, w: float, h: float) -> bool:
+        width = self.canvas_width_mm
+        return (
+            x >= -1e-6
+            and y >= -1e-6
+            and x + w <= width + 1e-6
+            and w >= 0
+            and h >= 0
+        )
+
+    def _overlaps_any(
+        self, x: float, y: float, w: float, h: float, exclude_id: str
+    ) -> bool:
+        eps = 0.05
+        for ox, oy, ow, oh in self._other_panel_rects(exclude_id):
+            if (
+                x + w > ox + eps
+                and ox + ow > x + eps
+                and y + h > oy + eps
+                and oy + oh > y + eps
+            ):
+                return True
+        return False
+
+    def _choice_allowed(
+        self,
+        choice: _SnapChoice,
+        raw: float,
+        previous: float | None,
+        threshold: float,
+    ) -> bool:
+        distance = abs(choice.value - raw)
+        if distance <= threshold:
+            return True
+        return (
+            previous is not None
+            and abs(choice.value - previous) < 0.02
+            and distance <= threshold * 2.0
+        )
+
+    def _choice_score(self, choice: _SnapChoice, previous: float | None) -> float:
+        score = round(choice.distance, 6) + 0.35 * choice.priority
+        if previous is not None and abs(choice.value - previous) < 0.02:
+            score -= 0.20
+        return score
+
+    @staticmethod
+    def _fmt_gap(value: float) -> str:
+        return f"{max(0.0, value):.1f} mm"
+
+    def _collect_move_x(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        others: list[tuple[float, float, float, float]],
+    ) -> list[_SnapChoice]:
+        out: list[_SnapChoice] = []
+        moved = (
+            ("left", raw_x), ("right", raw_x + w), ("center", raw_x + w / 2),
+        )
+        for ox, oy, ow, oh in others:
+            target = (
+                ("left", ox), ("right", ox + ow), ("center", ox + ow / 2),
+            )
+            for mk, mv in moved:
+                for tk, tv in target:
+                    if (mk == "center") != (tk == "center"):
+                        continue
+                    value = raw_x + (tv - mv)
+                    out.append(_SnapChoice(
+                        value, abs(value - raw_x), 1,
+                        (ox, oy, ow, oh), "x", tv,
+                        "center" if tk == "center" else "edge",
+                    ))
+        width = self.canvas_width_mm
+        for mk, mv in moved:
+            if mk == "center":
+                tv = width / 2.0
+                value = raw_x + (tv - mv)
+                out.append(_SnapChoice(
+                    value, abs(value - raw_x), 2, None, "x", tv, "center"
+                ))
+            else:
+                for tv in (0.0, width):
+                    value = raw_x + (tv - mv)
+                    out.append(_SnapChoice(
+                        value, abs(value - raw_x), 2, None, "x", tv, "edge"
+                    ))
+        out.extend(self._spacing_x_choices(raw_x, raw_y, w, h, others))
+        return out
+
+    def _collect_move_y(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        others: list[tuple[float, float, float, float]],
+    ) -> list[_SnapChoice]:
+        out: list[_SnapChoice] = []
+        moved = (
+            ("top", raw_y), ("bottom", raw_y + h), ("center", raw_y + h / 2),
+        )
+        for ox, oy, ow, oh in others:
+            target = (
+                ("top", oy), ("bottom", oy + oh), ("center", oy + oh / 2),
+            )
+            for mk, mv in moved:
+                for tk, tv in target:
+                    if (mk == "center") != (tk == "center"):
+                        continue
+                    value = raw_y + (tv - mv)
+                    out.append(_SnapChoice(
+                        value, abs(value - raw_y), 1,
+                        (ox, oy, ow, oh), "y", tv,
+                        "center" if tk == "center" else "edge",
+                    ))
+        # Top of the canvas is the only fixed vertical edge.
+        tv = 0.0
+        value = raw_y + (tv - raw_y)
+        out.append(_SnapChoice(
+            value, abs(value - raw_y), 2, None, "y", tv, "edge"
+        ))
+        out.extend(self._spacing_y_choices(raw_x, raw_y, w, h, others))
+        return out
+
+    def _spacing_x_choices(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        others: list[tuple[float, float, float, float]],
+    ) -> list[_SnapChoice]:
+        row = []
+        for rect in others:
+            ox, oy, ow, oh = rect
+            overlap = min(raw_y + h, oy + oh) - max(raw_y, oy)
+            if overlap >= 0.5 * min(h, oh):
+                row.append(rect)
+        row.sort(key=lambda r: r[0])
+        out: list[_SnapChoice] = []
+        y_mid = raw_y + h / 2.0
+        for i in range(len(row) - 1):
+            ax, ay, aw, ah = row[i]
+            bx, by, bw, bh = row[i + 1]
+            gap = bx - (ax + aw)
+            if gap < 0.5:
+                continue
+            text = self._fmt_gap(gap)
+            y_ab = (ay + ah / 2.0 + by + bh / 2.0) / 2.0
+            # Continue the same gap to the left of A.
+            value = ax - gap - w
+            out.append(_SnapChoice(
+                value, abs(value - raw_x), 0, None, spacings=[
+                    _SpacingGuide("x", value + w, ax, y_mid, text),
+                    _SpacingGuide("x", ax + aw, bx, y_ab, text),
+                ],
+            ))
+            # Sit between A and B with two equal gaps.
+            available = bx - (ax + aw)
+            if available >= w + 1.0:
+                equal_gap = (available - w) / 2.0
+                value = ax + aw + equal_gap
+                text_mid = self._fmt_gap(equal_gap)
+                out.append(_SnapChoice(
+                    value, abs(value - raw_x), 0, None, spacings=[
+                        _SpacingGuide("x", ax + aw, value, y_mid, text_mid),
+                        _SpacingGuide("x", value + w, bx, y_mid, text_mid),
+                    ],
+                ))
+            # Continue the same gap to the right of B.
+            value = bx + bw + gap
+            out.append(_SnapChoice(
+                value, abs(value - raw_x), 0, None, spacings=[
+                    _SpacingGuide("x", ax + aw, bx, y_ab, text),
+                    _SpacingGuide("x", bx + bw, value, y_mid, text),
+                ],
+            ))
+        return out
+
+    def _spacing_y_choices(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        others: list[tuple[float, float, float, float]],
+    ) -> list[_SnapChoice]:
+        col = []
+        for rect in others:
+            ox, oy, ow, oh = rect
+            overlap = min(raw_x + w, ox + ow) - max(raw_x, ox)
+            if overlap >= 0.5 * min(w, ow):
+                col.append(rect)
+        col.sort(key=lambda r: r[1])
+        out: list[_SnapChoice] = []
+        x_mid = raw_x + w / 2.0
+        for i in range(len(col) - 1):
+            ax, ay, aw, ah = col[i]
+            bx, by, bw, bh = col[i + 1]
+            gap = by - (ay + ah)
+            if gap < 0.5:
+                continue
+            text = self._fmt_gap(gap)
+            x_ab = (ax + aw / 2.0 + bx + bw / 2.0) / 2.0
+            value = ay - gap - h
+            out.append(_SnapChoice(
+                value, abs(value - raw_y), 0, None, spacings=[
+                    _SpacingGuide("y", value + h, ay, x_mid, text),
+                    _SpacingGuide("y", ay + ah, by, x_ab, text),
+                ],
+            ))
+            available = by - (ay + ah)
+            if available >= h + 1.0:
+                equal_gap = (available - h) / 2.0
+                value = ay + ah + equal_gap
+                text_mid = self._fmt_gap(equal_gap)
+                out.append(_SnapChoice(
+                    value, abs(value - raw_y), 0, None, spacings=[
+                        _SpacingGuide("y", ay + ah, value, x_mid, text_mid),
+                        _SpacingGuide("y", value + h, by, x_mid, text_mid),
+                    ],
+                ))
+            value = by + bh + gap
+            out.append(_SnapChoice(
+                value, abs(value - raw_y), 0, None, spacings=[
+                    _SpacingGuide("y", ay + ah, by, x_ab, text),
+                    _SpacingGuide("y", by + bh, value, x_mid, text),
+                ],
+            ))
+        return out
+
+    def _guides_from_choice(
+        self,
+        choice: _SnapChoice,
+        rect: tuple[float, float, float, float],
+    ) -> tuple[list[_AlignGuide], list[_SpacingGuide]]:
+        if choice.guide_axis is None:
+            return [], list(choice.spacings)
+        x, y, w, h = rect
+        if choice.guide_axis == "x":
+            if choice.target_rect is not None:
+                ox, oy, ow, oh = choice.target_rect
+                lo = min(y, oy)
+                hi = max(y + h, oy + oh)
+            else:
+                lo = hi = None
+            return [_AlignGuide("x", choice.guide_pos, lo, hi, choice.guide_kind)], []
+        if choice.target_rect is not None:
+            ox, oy, ow, oh = choice.target_rect
+            lo = min(x, ox)
+            hi = max(x + w, ox + ow)
+        else:
+            lo = hi = None
+        return [_AlignGuide("y", choice.guide_pos, lo, hi, choice.guide_kind)], []
+
+    def _clamp_grid(self, raw: float) -> float:
+        return round(raw)
+
+    def _snap_move(
+        self,
+        raw_x: float,
+        raw_y: float,
+        w: float,
+        h: float,
+        item: PanelItem,
+        state: dict,
+        allow_smart: bool = True,
+    ) -> tuple[float, float]:
+        if not self.smart_guides:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return self._clamp_grid(raw_x), self._clamp_grid(raw_y)
+        if not allow_smart:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return raw_x, raw_y
+
+        threshold = self._threshold_mm()
+        prev_x = state.get("snap_x")
+        prev_y = state.get("snap_y")
+        others = self._other_panel_rects(item.panel.id)
+        xs = [
+            c for c in self._collect_move_x(raw_x, raw_y, w, h, others)
+            if self._choice_allowed(c, raw_x, prev_x, threshold)
+        ]
+        ys = [
+            c for c in self._collect_move_y(raw_x, raw_y, w, h, others)
+            if self._choice_allowed(c, raw_y, prev_y, threshold)
+        ]
+        xs.sort(key=lambda c: self._choice_score(c, prev_x))
+        ys.sort(key=lambda c: self._choice_score(c, prev_y))
+
+        best = None
+        for cx in [None] + xs[:4]:
+            for cy in [None] + ys[:4]:
+                x = cx.value if cx is not None else self._clamp_grid(raw_x)
+                y = cy.value if cy is not None else self._clamp_grid(raw_y)
+                if not self._in_bounds(x, y, w, h):
+                    continue
+                if self._overlaps_any(x, y, w, h, item.panel.id):
+                    continue
+                missing = (1 if cx is None else 0) + (1 if cy is None else 0)
+                score = (
+                    (self._choice_score(cx, prev_x) if cx else 0.0)
+                    + (self._choice_score(cy, prev_y) if cy else 0.0)
+                )
+                key = (missing, score)
+                if best is None or key < best[0]:
+                    best = (key, x, y, cx, cy)
+
+        if best is None:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return self._clamp_grid(raw_x), self._clamp_grid(raw_y)
+
+        _, x, y, cx, cy = best
+        guides: list[_AlignGuide] = []
+        spacings: list[_SpacingGuide] = []
+        for choice in (cx, cy):
+            if choice is None:
+                continue
+            g, s = self._guides_from_choice(choice, (x, y, w, h))
+            guides.extend(g)
+            spacings.extend(s)
+        self._align_guides = guides
+        self._spacing_guides = spacings
+        state["snap_x"] = cx.value if cx is not None else None
+        state["snap_y"] = cy.value if cy is not None else None
         return x, y
+
+    def _collect_edge_candidates(
+        self,
+        axis: str,
+        edge: float,
+        others: list[tuple[float, float, float, float]],
+    ) -> list[_SnapChoice]:
+        out: list[_SnapChoice] = []
+        for ox, oy, ow, oh in others:
+            lines = (ox, ox + ow) if axis == "x" else (oy, oy + oh)
+            for tv in lines:
+                out.append(_SnapChoice(
+                    tv, abs(tv - edge), 1, (ox, oy, ow, oh),
+                    axis, tv, "edge",
+                ))
+        canvas_lines = (
+            (0.0, self.canvas_width_mm) if axis == "x" else (0.0,)
+        )
+        for tv in canvas_lines:
+            out.append(_SnapChoice(
+                tv, abs(tv - edge), 2, None, axis, tv, "edge"
+            ))
+        return out
+
+    def _snap_resize(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        corner: str,
+        item: PanelItem,
+        state: dict,
+        allow_smart: bool = True,
+    ) -> tuple[float, float, float, float]:
+        if not self.smart_guides or not allow_smart:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return x, y, w, h
+
+        threshold = self._threshold_mm()
+        prev_x = state.get("snap_x")
+        prev_y = state.get("snap_y")
+        moving_right = "r" in corner
+        moving_bottom = "b" in corner
+        anchor_x = x if moving_right else x + w
+        anchor_y = y if moving_bottom else y + h
+        edge_x = x + w if moving_right else x
+        edge_y = y + h if moving_bottom else y
+        others = self._other_panel_rects(item.panel.id)
+        moved_x = abs(edge_x - float(state.get("start_edge_x", edge_x))) > 0.05
+        moved_y = abs(edge_y - float(state.get("start_edge_y", edge_y))) > 0.05
+
+        xs = []
+        if moved_x:
+            xs = [
+                c for c in self._collect_edge_candidates("x", edge_x, others)
+                if self._choice_allowed(c, edge_x, prev_x, threshold)
+            ]
+        ys = []
+        if moved_y:
+            ys = [
+                c for c in self._collect_edge_candidates("y", edge_y, others)
+                if self._choice_allowed(c, edge_y, prev_y, threshold)
+            ]
+        xs.sort(key=lambda c: self._choice_score(c, prev_x))
+        ys.sort(key=lambda c: self._choice_score(c, prev_y))
+        aspect = max(0.05, item.panel.aspect)
+        locked = bool(item.panel.aspect_locked)
+
+        def rect_for(vx: float, vy: float) -> tuple[float, float, float, float] | None:
+            if moving_right:
+                x2, w2 = anchor_x, vx - anchor_x
+            else:
+                x2, w2 = vx, anchor_x - vx
+            if moving_bottom:
+                y2, h2 = anchor_y, vy - anchor_y
+            else:
+                y2, h2 = vy, anchor_y - vy
+            if w2 < 10.0 - 1e-6 or h2 < 10.0 - 1e-6:
+                return None
+            return x2, y2, w2, h2
+
+        best = None
+        if locked:
+            for cx in xs[:8]:
+                # Preserve the aspect ratio while keeping the opposite corner fixed.
+                w2 = cx.value - anchor_x if moving_right else anchor_x - cx.value
+                if w2 < 10.0 - 1e-6:
+                    continue
+                h2 = w2 / aspect
+                x2 = anchor_x if moving_right else anchor_x - w2
+                y2 = anchor_y if moving_bottom else anchor_y - h2
+                rr = (x2, y2, w2, h2)
+                if not self._in_bounds(*rr) or self._overlaps_any(*rr, item.panel.id):
+                    continue
+                score = self._choice_score(cx, prev_x)
+                if best is None or score < best[0]:
+                    best = (score, rr, cx, None)
+            for cy in ys[:8]:
+                h2 = cy.value - anchor_y if moving_bottom else anchor_y - cy.value
+                if h2 < 10.0 - 1e-6:
+                    continue
+                w2 = h2 * aspect
+                x2 = anchor_x if moving_right else anchor_x - w2
+                y2 = anchor_y if moving_bottom else anchor_y - h2
+                rr = (x2, y2, w2, h2)
+                if not self._in_bounds(*rr) or self._overlaps_any(*rr, item.panel.id):
+                    continue
+                score = self._choice_score(cy, prev_y)
+                if best is None or score < best[0]:
+                    best = (score, rr, None, cy)
+        else:
+            for cx in [None] + xs[:4]:
+                for cy in [None] + ys[:4]:
+                    vx = cx.value if cx is not None else edge_x
+                    vy = cy.value if cy is not None else edge_y
+                    rect = rect_for(vx, vy)
+                    if rect is None or not self._in_bounds(*rect):
+                        continue
+                    if self._overlaps_any(*rect, item.panel.id):
+                        continue
+                    missing = (1 if cx is None else 0) + (1 if cy is None else 0)
+                    score = (
+                        (self._choice_score(cx, prev_x) if cx else 0.0)
+                        + (self._choice_score(cy, prev_y) if cy else 0.0)
+                    )
+                    key = (missing, score)
+                    if best is None or key < best[0]:
+                        best = (key, rect, cx, cy)
+        if best is None:
+            state["snap_x"] = state["snap_y"] = None
+            self._clear_snap_guides()
+            return x, y, w, h
+
+        _, rect, cx, cy = best
+        guides: list[_AlignGuide] = []
+        for choice in (cx, cy):
+            if choice is None:
+                continue
+            g, _ = self._guides_from_choice(choice, rect)
+            guides.extend(g)
+        self._align_guides = guides
+        self._spacing_guides = []
+        state["snap_x"] = cx.value if cx is not None else None
+        state["snap_y"] = cy.value if cy is not None else None
+        return rect
 
     def _update_manual(self, pos: QPointF) -> None:
         state = self._manual_action
@@ -1415,13 +1948,23 @@ class FigureView(QGraphicsView):
             else:
                 dx = 0.0
 
+        allow_smart = not bool(
+            QGuiApplication.keyboardModifiers() & Qt.AltModifier
+        )
+
         if state["kind"] == "move":
-            x, y = self._snap(
+            x, y = self._snap_move(
                 state["x"] + dx, state["y"] + dy,
-                state["w"], state["h"], item,
+                state["w"], state["h"], item, state, allow_smart,
             )
             w, h = state["w"], state["h"]
             fit = state["fit"]
+            width = self.canvas_width_mm
+            cx = max(0.0, min(x, max(0.0, width - w)))
+            cy = max(0.0, y)
+            if abs(cx - x) > 1e-6 or abs(cy - y) > 1e-6:
+                self._clear_snap_guides()
+            x, y = cx, cy
         else:
             x0, y0 = state["x"], state["y"]
             w0, h0 = state["w"], state["h"]
@@ -1459,16 +2002,26 @@ class FigureView(QGraphicsView):
                     if corner in ("tl", "tr"):
                         y = y0 + h0 - 10
                     h = 10
+            sx, sy, sw, sh = self._snap_resize(
+                x, y, w, h, corner, item, state, allow_smart
+            )
+            pre_clamp = (sx, sy, sw, sh)
             width = self.canvas_width_mm
-            if x < 0:
-                w += x
-                x = 0
-            if x + w > width:
-                w = width - x
-            x = max(0.0, x)
-            y = max(0.0, y)
-            w = max(10.0, w)
-            h = max(10.0, h)
+            if sx < 0:
+                sw += sx
+                sx = 0
+            if sx + sw > width:
+                sw = width - sx
+            sx = max(0.0, sx)
+            sy = max(0.0, sy)
+            sw = max(10.0, sw)
+            sh = max(10.0, sh)
+            if any(
+                abs(a - b) > 1e-6
+                for a, b in zip((sx, sy, sw, sh), pre_clamp)
+            ):
+                self._clear_snap_guides()
+            x, y, w, h = sx, sy, sw, sh
             fit = self._fit_for(panel, w, h)
 
         item.set_manual_geometry(
@@ -1486,6 +2039,8 @@ class FigureView(QGraphicsView):
         state = self._manual_action
         self._manual_action = None
         self._active_handle = None
+        self._clear_snap_guides()
+        self.viewport().update()
         self.unsetCursor()
         if state is None or not state["changed"]:
             return
@@ -1502,6 +2057,8 @@ class FigureView(QGraphicsView):
         state = self._manual_action
         self._manual_action = None
         self._active_handle = None
+        self._clear_snap_guides()
+        self.viewport().update()
         self.unsetCursor()
         if state is None:
             return
@@ -1911,6 +2468,7 @@ class FigureView(QGraphicsView):
         painter.save()
         painter.resetTransform()
         painter.setRenderHint(QPainter.Antialiasing, True)
+        self._draw_align_guides(painter)
         shape = self._selected_shape_item()
         if shape is not None:
             points = self._shape_handles_view(shape)
@@ -2009,6 +2567,120 @@ class FigureView(QGraphicsView):
                     painter.setPen(QPen(QColor(theme.ACCENT), 1.4))
                     painter.setBrush(QColor("#FFFFFF"))
                 painter.drawRect(square)
+        painter.restore()
+
+    def _draw_align_guides(self, painter: QPainter) -> None:
+        if not self._align_guides and not self._spacing_guides:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        accent = QColor(theme.ACCENT)
+        halo_color = QColor(255, 255, 255, 225)
+        content = self.scene().content_rect() if self.scene() is not None else QRectF()
+
+        def vp(x: float, y: float) -> QPointF:
+            return QPointF(self.mapFromScene(QPointF(x, y)))
+
+        halo_pen = QPen(halo_color, 4.0, Qt.SolidLine, Qt.RoundCap)
+        accent_pen = QPen(accent, 1.5, Qt.SolidLine, Qt.RoundCap)
+        for guide in self._align_guides:
+            if guide.axis == "x":
+                x = self.margin_mm + guide.pos
+                if guide.lo is None:
+                    y1, y2 = content.top(), content.bottom()
+                else:
+                    y1 = self.margin_mm + guide.lo
+                    y2 = self.margin_mm + guide.hi
+                p1, p2 = vp(x, y1), vp(x, y2)
+                vertical = True
+            else:
+                y = self.margin_mm + guide.pos
+                if guide.lo is None:
+                    x1, x2 = content.left(), content.right()
+                else:
+                    x1 = self.margin_mm + guide.lo
+                    x2 = self.margin_mm + guide.hi
+                p1, p2 = vp(x1, y), vp(x2, y)
+                vertical = False
+            painter.setPen(halo_pen)
+            painter.drawLine(p1, p2)
+            painter.setPen(accent_pen)
+            painter.drawLine(p1, p2)
+            for point in (p1, p2):
+                if vertical:
+                    painter.drawLine(
+                        QPointF(point.x() - 3.0, point.y()),
+                        QPointF(point.x() + 3.0, point.y()),
+                    )
+                else:
+                    painter.drawLine(
+                        QPointF(point.x(), point.y() - 3.0),
+                        QPointF(point.x(), point.y() + 3.0),
+                    )
+
+        if not self._spacing_guides:
+            painter.restore()
+            return
+        painter.setFont(self._guide_font)
+        metrics = painter.fontMetrics()
+        for guide in self._spacing_guides:
+            margin = self.margin_mm
+            if guide.axis == "x":
+                p1 = vp(margin + guide.start, margin + guide.pos)
+                p2 = vp(margin + guide.end, margin + guide.pos)
+                vertical = False
+            else:
+                p1 = vp(margin + guide.pos, margin + guide.start)
+                p2 = vp(margin + guide.pos, margin + guide.end)
+                vertical = True
+            painter.setPen(halo_pen)
+            painter.drawLine(p1, p2)
+            painter.setPen(accent_pen)
+            painter.drawLine(p1, p2)
+            for point, direction in ((p1, -1.0), (p2, 1.0)):
+                if vertical:
+                    painter.drawLine(
+                        QPointF(point.x() - 4.0, point.y()),
+                        QPointF(point.x() + 4.0, point.y()),
+                    )
+                    painter.drawLine(
+                        point,
+                        QPointF(point.x() - 2.5, point.y() + direction * 4.0),
+                    )
+                    painter.drawLine(
+                        point,
+                        QPointF(point.x() + 2.5, point.y() + direction * 4.0),
+                    )
+                else:
+                    painter.drawLine(
+                        QPointF(point.x(), point.y() - 4.0),
+                        QPointF(point.x(), point.y() + 4.0),
+                    )
+                    painter.drawLine(
+                        point,
+                        QPointF(point.x() + direction * 4.0, point.y() - 2.5),
+                    )
+                    painter.drawLine(
+                        point,
+                        QPointF(point.x() + direction * 4.0, point.y() + 2.5),
+                    )
+            text = guide.text
+            tw = metrics.horizontalAdvance(text)
+            th = metrics.height()
+            if vertical:
+                cx = max(p1.x(), p2.x()) + tw / 2.0 + 12.0
+                cy = (p1.y() + p2.y()) / 2.0
+            else:
+                cx = (p1.x() + p2.x()) / 2.0
+                cy = min(p1.y(), p2.y()) - th / 2.0 - 10.0
+            cx = max(tw / 2.0 + 8.0, min(self.viewport().width() - tw / 2.0 - 8.0, cx))
+            cy = max(th / 2.0 + 8.0, min(self.viewport().height() - th / 2.0 - 8.0, cy))
+            pill = QRectF(cx - tw / 2.0 - 5.0, cy - th / 2.0 - 2.0, tw + 10.0, th + 4.0)
+            painter.setPen(QPen(QColor(0, 113, 227, 95), 1.0))
+            painter.setBrush(QColor(255, 255, 255, 238))
+            painter.drawRoundedRect(pill, 5.0, 5.0)
+            painter.setPen(accent)
+            painter.drawText(pill, Qt.AlignCenter, text)
         painter.restore()
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:

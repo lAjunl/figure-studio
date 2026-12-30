@@ -33,7 +33,7 @@ python tests/run_all.py
 - [ ] 新增/修改的行为有测试覆盖，或说明了无法自动测试的原因。
 - [ ] `python -m compileall -q app tests main.py` 通过。
 - [ ] `python tests/run_all.py` 通过（或说明了失败项与原因）。
-- [ ] 用户可见变化已同步到 README、用户手册、应用内帮助和 CHANGELOG。
+- [ ] 用户可见变化已同步到 README、用户手册、应用内帮助和 CHANGELOG；架构/行为变化同步到 `docs/DEVELOPMENT.md`。
 - [ ] 没有提交 `scratch/`、`dist/`、`build/`、`__pycache__/` 或用户工程文件。
 - [ ] 没有包含未发表论文图片、个人数据或敏感材料。
 

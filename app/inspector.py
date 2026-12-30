@@ -153,6 +153,23 @@ class Inspector(QScrollArea):
         sec.add_full(self.grid_box)
         self.grid_box.setVisible(False)
 
+        smart_row = QWidget()
+        sh = QHBoxLayout(smart_row)
+        sh.setContentsMargins(0, 0, 0, 0)
+        sh.setSpacing(8)
+        smart_lab = QLabel("智能对齐")
+        smart_lab.setObjectName("FieldLabel")
+        smart_lab.setFixedWidth(88)
+        self.smart_guides = ToggleSwitch()
+        sh.addWidget(smart_lab)
+        sh.addWidget(self.smart_guides)
+        sh.addStretch(1)
+        sec.add_full(smart_row)
+        smart_hint = QLabel("手动拖动时吸附边线、中心与等距；按住 Alt 临时关闭")
+        smart_hint.setObjectName("Hint")
+        smart_hint.setWordWrap(True)
+        sec.add_full(smart_hint)
+
         self.layout_hint = QLabel("自动：按纵横比选择横向或纵向")
         self.layout_hint.setObjectName("Hint")
         self.layout_hint.setWordWrap(True)
@@ -935,6 +952,7 @@ class Inspector(QScrollArea):
         self.grid_rows.setValue(layout.grid_rows)
         self.grid_cols.setValue(layout.grid_cols)
         self.grid_fit.setCurrentIndex(1 if layout.grid_fit == "cover" else 0)
+        self.smart_guides.setChecked(bool(getattr(layout, "smart_guides", True)))
         self._update_layout_visibility(mode)
 
         self.label_enabled.setChecked(labels.enabled)
@@ -980,6 +998,7 @@ class Inspector(QScrollArea):
         self.grid_rows.valueChanged.connect(self._on_layout)
         self.grid_cols.valueChanged.connect(self._on_layout)
         self.grid_fit.currentIndexChanged.connect(self._on_layout)
+        self.smart_guides.toggled.connect(self._on_layout)
 
         self.label_enabled.toggled.connect(self._on_labels)
         self.label_format.currentIndexChanged.connect(self._on_labels)
@@ -1095,6 +1114,7 @@ class Inspector(QScrollArea):
         layout.grid_rows = int(self.grid_rows.value())
         layout.grid_cols = int(self.grid_cols.value())
         layout.grid_fit = self.grid_fit.currentData() or "contain"
+        layout.smart_guides = self.smart_guides.isChecked()
         self._update_layout_visibility(layout.mode)
         self.settingsChanged.emit("layout")
 

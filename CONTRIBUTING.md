@@ -36,6 +36,9 @@ python main.py
 | `app/help_dialog.py` | 使用帮助与关于窗口 |
 | `app/exporter.py` | PNG / PDF 导出 |
 | `app/project_io.py` | `.figureproj` 读写与图片归档 |
+| `app/theme.py` | 设计 token、QSS、图标与屏幕尺寸辅助 |
+| `app/version.py` | 版本、作者与仓库链接的单一来源 |
+| `tests/` | 自包含测试与视觉验收脚本 |
 
 更细的架构说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
@@ -46,6 +49,8 @@ python main.py
 - 不要把颜色、字体、尺寸散落在各处；优先使用 `app/theme.py` 的 token。
 - 新增用户可见文字使用中文；序号和导出图注使用英文 / Times New Roman。
 - 修改布局、路由或导出时，优先保证“预览与导出共用同一个 scene”的约束。
+- 画布装饰（选择框、手柄、连线预览、智能参考线）只画在 `FigureView` 的视图层，不要放进 scene，避免进入导出。
+- 智能对齐只作用于图片面板；新增吸附规则时优先扩展 `_collect_move_*` / `_snap_resize`，并保持“对齐优先于 1 mm 网格、重叠候选不生效”的约束。
 - 不要提交 `scratch/`、`dist/`、`build/`、`__pycache__/` 或用户工程文件。
 - 提交信息建议使用 Conventional Commits：`feat: ...`、`fix: ...`、`docs: ...`、`test: ...`。
 
@@ -63,6 +68,7 @@ python tests/run_all.py
 python tests/smoke_test.py
 python tests/arrow_routing_test.py
 python tests/graphic_arrow_test.py
+python tests/smart_alignment_test.py
 python tests/help_test.py
 ```
 
@@ -86,8 +92,10 @@ PR 模板会自动带上检查清单。维护者可能会请你在合并前补�
 
 - `README.md` / `README.en.md`
 - `docs/USER_GUIDE.md`
+- `docs/DEVELOPMENT.md`（涉及架构、数据模型、画布交互或测试方式时）
 - `app/help_dialog.py` 中的帮助内容
 - `CHANGELOG.md`
+- `app/version.py` / `version_info.txt` / `CITATION.cff`（发布新版本时）
 
 ## 行为规范
 
@@ -95,4 +103,4 @@ PR 模板会自动带上检查清单。维护者可能会请你在合并前补�
 
 ## 安全问题
 
-请勿在公开 Issue 中披露安全漏洞。按 [SECURITY.md](SECURITY.md) 私下报告。
+请勿在公开 Issue 中披露安全漏洞。按 [SECURITY.md](SECURITY.md) 私下报告。一般使用问题、环境问题和功能建议请先看 [SUPPORT.md](SUPPORT.md)。

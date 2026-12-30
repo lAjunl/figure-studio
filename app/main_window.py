@@ -477,6 +477,9 @@ class MainWindow(QMainWindow):
         self._rects = layout_panels(self.project.panels, settings)
         self.view.set_margin(settings.margin_mm)
         self.view.set_canvas_width(settings.canvas_width_mm)
+        self.view.set_smart_guides(
+            bool(getattr(settings, "smart_guides", True))
+        )
         self.view.set_manual_mode(mode == "manual")
         self._sync_selection = True
         self.scene.sync(self.project, self.images, self._rects, settings.margin_mm)

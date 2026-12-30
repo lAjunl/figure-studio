@@ -1,9 +1,19 @@
 # Figure Studio 开发文档
 
-更新日期：2026-12-15（1.0.1 学生端修复）
+更新日期：2026-12-30（1.1.0 图片智能对齐）
 仓库根目录：`figure-studio/`
 
 本文档记录项目定位、架构、数据模型、布局与画布实现、测试方式和已知边界，面向继续开发或接手维护的人。用户操作说明见 [USER_GUIDE.md](USER_GUIDE.md)。
+
+## 文档导航
+
+- [使用手册](USER_GUIDE.md)：面向用户的操作说明
+- [贡献指南](../CONTRIBUTING.md)：开发环境、代码约定、测试与 PR 要求
+- [支持说明](../SUPPORT.md)：提问、报告问题与支持范围
+- [安全策略](../SECURITY.md)：私密漏洞报告
+- [行为准则](../CODE_OF_CONDUCT.md)：社区交流规范
+- [更新日志](../CHANGELOG.md)：版本记录
+- [引用信息](../CITATION.cff)：如何引用本项目
 
 ## 1. 项目定位
 
@@ -30,7 +40,7 @@ python -m PyInstaller --noconfirm --clean FigureStudio.spec
 
 或双击 `build_exe.bat`。产物：`dist\FigureStudio.exe`（约 47 MB，onefile、无控制台）。exe 内已带 `assets` 和 Qt 图片/SVG 插件；资源路径在 `app/theme.py` 里通过 `sys._MEIPASS` 处理。
 
-依赖：Python 3.13、PySide6 6.12、PyInstaller 6.22（全局安装，未建重复虚拟环境）。图片读写用 Qt 插件，已验证 JPG/PNG/TIFF/WebP。
+依赖：Python 3.10+、PySide6 6.6+。开发与打包环境为 Windows 11、Python 3.13、PySide6 6.12、PyInstaller 6.22；开发依赖见 `requirements-dev.txt`（PySide6、Pillow、PyInstaller）。图片读写用 Qt 插件，已验证 JPG/PNG/TIFF/WebP。
 
 ## 3. 目录结构
 
@@ -56,7 +66,8 @@ assets/                 SVG 图标、应用 ico/png
 docs/                   USER_GUIDE.md、DEVELOPMENT.md、README 截图
 tests/                  见第 11 节
 scratch/                测试截图、验收工程、导出样例（临时区，已忽略）
-.github/                Issue/PR 模板、Windows 打包工作流
+.github/                Issue/PR 模板、CODEOWNERS、Dependabot、Windows 打包工作流
+SUPPORT.md              支持说明与提问入口
 FigureStudio.spec       PyInstaller 配置（含 version_info.txt）
 build_exe.bat           一键打包
 README.md / README.en.md 中英文用户说明
@@ -86,11 +97,11 @@ LICENSE                 MIT
 - `aspect_locked`、`fit_mode`（contain/cover）
 - `crop = [x, y, w, h]`：归一化裁剪矩形（0–1），非破坏性，原图不动；`aspect` 按裁剪后的有效像素计算
 
-`ArrowSettings`：起止 panel id、起止边与边内位置 `from_t/to_t`（0–1）、走线、曲率、自动避让 `avoid_obstacles`、跨线隆起 `line_hop`/`hop_radius_mm`、颜色、线宽、虚线、箭头形状/大小、起点箭头、文字内容与全部文字样式（字号/颜色/粗斜体/背景/边框/偏移），以及文字位置 `label_placement`（free/center/above/below/start/end）。旧工程没有 `from_t/to_t` 时按边中点 0.5 处理。
+`ArrowSettings`：起止 panel id、起止边与边内位置 `from_t/to_t`（0–1）、走线、曲率、自动避让 `avoid_obstacles`、跨线隆起 `line_hop`/`hop_radius_mm`、颜色、线宽、虚线、箭头形状/大小、起点箭头、文字内容与全部文字样式（字体 `label_font_family`/字号/颜色/粗斜体/背景/边框/偏移），以及文字位置 `label_placement`（free/center/above/below/start/end）。旧工程没有 `from_t/to_t` 时按边中点 0.5 处理，没有 `label_font_family` 时默认 Times New Roman。
 
-`GraphicShape`：`kind`（块箭头、矩形、圆角矩形、椭圆、三角形、菱形、六边形、平行四边形、圆柱、文档、括号、花括号）、`x/y/w/h`（内容坐标 mm）、`rotation`、`flip_h`、`fill_enabled/fill_color`、`border_color/border_width_pt/border_style`、`opacity`、`on_top`，以及文字字段（`label`、位置、偏移、字号、颜色、自动对比色、粗斜体、背景、边框、是否随形状旋转）。它不绑定图片，不参与走线或避让。
+`GraphicShape`：`kind`（块箭头、矩形、圆角矩形、椭圆、三角形、菱形、六边形、平行四边形、圆柱、文档、括号、花括号）、`x/y/w/h`（内容坐标 mm）、`rotation`、`flip_h`、`fill_enabled/fill_color`、`border_color/border_width_pt/border_style`、`opacity`、`on_top`，以及文字字段（`label`、字体 `label_font_family`、位置、偏移、字号、颜色、自动对比色、粗斜体、背景、边框、是否随形状旋转）。它不绑定图片，不参与走线或避让。
 
-`LayoutSettings`：画布宽（≤210 mm）、margin、gap、mode、max_per_row、auto/vertical 限高、grid 行/列/适配。
+`LayoutSettings`：画布宽（≤210 mm）、margin、gap、mode、max_per_row、auto/vertical 限高、grid 行/列/适配、`smart_guides`（默认开，旧工程缺省为开）。
 
 工程 JSON 由 `Project.to_dict/from_dict` 生成，`_build` 会忽略未知字段、兼容缺省字段。`composed` 写入顶层；旧工程没有该字段时，回退到“图注齐全即视为已组图”。
 
@@ -131,7 +142,7 @@ LICENSE                 MIT
 - 手柄悬停：圆点/四角放大并填充蓝色，光标变手型/斜向缩放；状态栏给操作提示；按下有 active 效果。
 - 从圆点拖到另一张图创建箭头（预览、高亮、Esc 取消、落点选边）。
 - 单击箭头选中；选中后两端显示锚点圆环，拖动可沿边改变锚点位置（自动吸附 1 mm，过角自动换边）；双击箭头打开主窗口的内联文字编辑器；Delete 删除；Ctrl+Z/Ctrl+Shift+Z 发撤销/重做信号。锚点拖动结束发 `arrowAnchorChanged`，由主窗口写回 `from_side/from_t` 或 `to_side/to_t` 并入撤销。
-- 手动模式：拖动面板自由移动；四角缩放，默认保持图片纵横比；1 mm 网格 + 画布/其他图边缘吸附；Shift 约束轴；松手后主窗口解算重叠并动画。
+- 手动模式：拖动面板自由移动；四角缩放，默认保持图片纵横比；智能对齐参考线（边/中心/等距/画布，1.1.0）+ 1 mm 网格兜底；Shift 约束轴；松手后主窗口解算重叠并动画。
 - `animate_geometry`：180 ms OutCubic，逐帧更新面板与关联箭头。
 
 ### 7.1 避让路由与跨线隆起
@@ -144,7 +155,7 @@ LICENSE                 MIT
 
 ## 8. 选择模型与检查器
 
-统一选中：面板或箭头二选一。
+统一选中：图片面板 / 线条箭头 / 图形形状三选一，三者互斥。
 
 - 面板选中：左侧列表同步、右侧「当前图片」加载、箭头卡片清空。
 - 箭头选中：清空面板/左侧选择，右侧箭头下拉框与样式/文字卡片同步。
@@ -196,6 +207,7 @@ python tests/graphic_arrow_test.py
 - `caption_optional_test`：无图注可自动组图/预览/导出；部分图注只输出已填分图；标题-only；纯前缀不生成；空图注复制不覆盖剪贴板；`composed` 工程往返。
 - `arrow_canvas_test`：圆点、拖线建箭头、选中、内联文字、Delete、撤销重做。
 - `manual_layout_test`：手动拖动、推挤无重叠、锁/解锁缩放、箭头跟随、撤销、工程往返。
+- `smart_alignment_test`：小数边吸附、中心、等距（中间/续接）、画布边与中线、Alt 绕过、开关、缩放（锁比/未锁）、参考线清除与导出隔离。
 - `hover_test`：圆点/四角/面板体的命中、光标、状态提示。
 - `crop_test`：自动裁白边、比例、裁剪后有效纵横比、手动锁比画框调整、撤销、工程往返。
 - 截图产物都在 `scratch/`（已忽略）。
@@ -206,7 +218,7 @@ python tests/graphic_arrow_test.py
 - 自动/内容模式下画布拖拽仍是交换，不自动切手动；自由移动需显式切「手动」。
 - 推挤按向下级联，不是任意方向物理碰撞。
 - 手动模式删除图片不自动补位。
-- 撤销不覆盖锁定/适配切换、图片增删、样式微调。
+- 撤销栈上限 50 步；打开/新建/保存/导出会清空或跳过撤销历史；撤销恢复到旧状态时不会恢复“当前选中对象”。
 - 无 TIFF 导出、无中文图注模板。
 - exe 未签名，SmartScreen 可能提示未知发布者。
 - 大图导入会在内存保留原图；目前不做降采样。
@@ -218,7 +230,8 @@ python tests/graphic_arrow_test.py
 - 箭头文字标签已拆成独立 `ArrowLabelItem`（z=26），不会被图片盖住；文字位置通过预设/偏移调整，尚不支持直接拖动文字框。
 - 图形形状与线条箭头都只支持一个文字框，不支持同一对象上下各一条文字；也不支持多选或组合。
 - 文字位置通过预设和偏移设置，尚未实现直接拖动文字框。
-- 图形形状属性滑杆的修改目前不进入撤销（画布上的移动/缩放/旋转会进入撤销，增删也会）。
+- 智能对齐只作用于图片面板；图形形状仍按 1 mm 网格自由摆放。
+- 图形形状属性滑杆已进入撤销（同对象同 section 0.8s 内合并）；连续拖动结束前不会逐帧生成历史。
 
 ## 13. 手柄悬停与裁剪（已实现，2026-12-03）
 
@@ -332,3 +345,46 @@ python tests/graphic_arrow_test.py
 - 属性定位：`Inspector.select_shape/select_arrow/set_selected_panel` 增加 `reveal` 参数；`_reveal_section` 用 `QTimer.singleShot(0)` 滚动到对应卡片；仅用户选择时触发，`_resync` 不触发。
 - 小屏：`theme.available_size()` 读取 `QScreen.availableGeometry()`；主窗口与 Help/About/Preview/Crop 按可用尺寸收缩；主窗口宽度 < 1150 时进入紧凑工具条（撤销/重做变箭头、隐藏缩放百分比、按钮改“适应”），空状态提示自动换行。
 - 字体：`graphic_arrows.annotation_font` 使用 `QFont.setFamilies` 附加微软雅黑/宋体回退；箭头、形状、内联编辑共用；面板序号保持固定 Times New Roman。
+
+## 19. 图片智能对齐（1.1.0）
+
+- 设置：`LayoutSettings.smart_guides`（默认开），布局卡片“智能对齐”开关；`FigureView.set_smart_guides` 同步；旧工程缺省为开。
+- 吸附逻辑在 `app/canvas.py`：`_snap_move` / `_snap_resize` 接收原始内容坐标（mm），返回吸附后的坐标；`_collect_move_x/y` 生成边线、中心、画布和等间距候选；`_spacing_x/y_choices` 用同一行/列中相邻图片的既有间距生成等距候选。
+- 优先级用 `distance + 0.35 * priority` 评分（等距 0、对象 1、画布 2），阈值按屏幕 6 px 换算，夹在 0.8–2.5 mm；命中后 2 倍阈值内保持吸附（`state["snap_x"]/["snap_y"]` 做迟滞）。
+- 对齐优先于 1 mm 网格：有对齐候选时精确落到小数坐标，否则该轴取整；`Alt` 临时关闭全部吸附。
+- 移动与缩放都会检查与其它图片是否重叠，重叠的候选不生效，避免松手推挤后对齐被破坏。缩放只吸附真正移动过的活动边（`start_edge_x/y`），锁纵横比时固定对角锚点并保持比例。
+- 参考线：`_AlignGuide`（边/中心/画布）与 `_SpacingGuide`（等间距箭头 + `x.x mm` 标签）只存在 `FigureView` 内，由 `_draw_align_guides` 画在 `drawForeground` 的视图坐标层；不进入 scene，不导出，不存档。拖动结束/取消/切换模式/关闭开关时清空。
+- 测试：`tests/smart_alignment_test.py` 覆盖小数边吸附、中心对齐、等距（中间/续接）、画布边与中线、Alt、开关、缩放（锁比/未锁）、参考线清除与导出隔离。
+
+## 20. 仓库规范与发布流程
+
+### 20.1 社区文件
+
+- `README.md` / `README.en.md`：功能、下载、源码运行、测试、已知限制与文档入口。
+- `LICENSE`：MIT。
+- `CONTRIBUTING.md`：开发环境、代码约定、测试与 PR 要求。
+- `CODE_OF_CONDUCT.md`：Contributor Covenant 2.1 行为准则。
+- `SECURITY.md`：漏洞报告流程与支持版本。
+- `SUPPORT.md`：使用问题、功能建议与支持范围。
+- `CITATION.cff`：软件引用元数据。
+- `CHANGELOG.md`：Keep a Changelog 格式版本记录。
+- `.github/ISSUE_TEMPLATE/`：Bug 报告、功能建议、联系入口；`.github/pull_request_template.md`：PR 检查清单。
+- `.github/CODEOWNERS`：默认维护者；`.github/dependabot.yml`：pip 与 GitHub Actions 月度更新。
+- `.github/workflows/build-windows.yml`：手动触发或推送 `v*` tag 时运行测试、构建 exe、上传产物并创建 Release。
+
+### 20.2 发布新版本
+
+1. 确认 `main` 工作区干净，运行 `python -m compileall -q app tests main.py` 和 `python tests/run_all.py`。
+2. 同步版本号：`app/version.py`、`version_info.txt`、`CITATION.cff`、`docs/USER_GUIDE.md`、`app/help_dialog.py` 日期、`CHANGELOG.md`。
+3. 更新 `README*`、用户手册、开发文档与应用内帮助中受影响的说明和截图。
+4. 本地构建并启动验证：`python -m PyInstaller --noconfirm --clean FigureStudio.spec`；如需更新桌面分发包，复制 `dist/FigureStudio.exe`。
+5. 提交并推送 `main`，然后推送 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`。
+6. 等待 GitHub Actions 成功；确认 Release 资产包含 `FigureStudio.exe`，补传 `FigureStudio.exe.sha256`，并把 Release 标题与说明整理成用户可读版本。
+7. 发布后核对 README 徽章、下载链接与文档中的版本号。
+
+### 20.3 版本号口径
+
+- 修复兼容性问题：patch（如 1.0.1）。
+- 新增向后兼容的用户功能：minor（如 1.1.0 智能对齐）。
+- 不兼容的数据结构或行为变更：major。
+- `.figureproj` 新增字段必须有默认值；旧工程缺字段时保持原行为。

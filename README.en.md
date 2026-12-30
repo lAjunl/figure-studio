@@ -20,6 +20,7 @@
   <a href="README.md">中文 README</a> ·
   <a href="https://github.com/lAjunl/figure-studio/releases/latest">Download</a> ·
   <a href="docs/USER_GUIDE.md">User guide (Chinese)</a> ·
+  <a href="docs/DEVELOPMENT.md">Technical docs (Chinese)</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -50,7 +51,8 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 
 - Five layouts: content-aware auto, horizontal rows, vertical stack, grid, and manual.
 - Equal-height rows with aspect-ratio-based widths; “fit on one page” heuristics.
-- Manual editing with drag, corner resize, aspect lock, 1 mm snapping, collision push animation, undo/redo.
+- Manual editing with drag, corner resize, aspect lock, collision push animation, undo/redo.
+- Smart alignment guides: snap moving/resizing panels to other panels' edges and centers, equal spacing, and canvas edges/center, with blue guides and millimetre gap labels; hold `Alt` to bypass.
 - Non-destructive crop, auto white-border trim, ratio presets, per-panel content-type override.
 - Times New Roman panel labels, optional dashed borders, per-panel label toggle and override.
 - Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and styled labels.
@@ -59,6 +61,10 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 - Optional English journal caption with prefix, title sentence, separator and trailing period.
 - PNG (selectable dpi, transparent background) and vector PDF export.
 - `.figureproj` project files with a copied `_assets` image folder.
+
+### Smart alignment
+
+![Smart alignment and equal-spacing guides](docs/images/smart-guides.png)
 
 ### Shapes and help
 
@@ -118,8 +124,9 @@ app/                    application code
   project_io.py         .figureproj and _assets handling
   theme.py              colors, QSS, icons
 assets/                 icons and SVG assets
-docs/                   user guide, development notes, screenshots
+docs/                   user guide, technical docs, screenshots
 tests/                  automated tests and visual checks
+.github/                issue/PR templates, CODEOWNERS, Dependabot, CI workflow
 main.py                 entry point
 FigureStudio.spec       PyInstaller configuration
 ```
@@ -130,6 +137,7 @@ FigureStudio.spec       PyInstaller configuration
 - Panel labels always use Times New Roman; arrow/shape labels can use Times New Roman, Arial, Microsoft YaHei, SimHei or SimSun; UI uses Segoe UI / Microsoft YaHei UI.
 - Captions are not burned into the figure; copy or export them separately.
 - Arrow lines sit below panels so they never hide image content; arrow labels are drawn above panels.
+- Smart guides are painted in the view foreground only: they never enter the scene, exports or project files. Alignment outranks the 1 mm grid, with a screen-pixel threshold and hysteresis.
 - Preview and export share the same `QGraphicsScene`, so what you see is what you export.
 - Canvas height is content-driven; exports crop to the graphics bounding box.
 
@@ -137,10 +145,20 @@ FigureStudio.spec       PyInstaller configuration
 
 - PDF panel labels are vector paths, not selectable text, to keep glyphs consistent across machines.
 - Manual collision resolution cascades downward rather than simulating arbitrary physics.
+- Smart alignment applies to image panels only; graphic shapes still snap to the 1 mm grid.
 - Arrow routing is automatic, has no draggable waypoints, and may pass behind panels in extremely crowded layouts.
 - Each arrow and shape supports one single-line text box; text boxes cannot be dragged directly; multi-select/grouping is not implemented.
 - TIFF export and Chinese caption templates are not available yet.
 - The executable is unsigned.
+
+## Support and documentation
+
+- [User guide](docs/USER_GUIDE.md) (Chinese)
+- [Technical documentation](docs/DEVELOPMENT.md) (Chinese)
+- [Support guide](SUPPORT.md) (Chinese)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## Contributing
 
