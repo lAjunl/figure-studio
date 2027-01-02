@@ -24,6 +24,8 @@ TESTS = [
     "regression_101_test.py",
     "annotations_120_test.py",
     "multi_select_130_test.py",
+    "refinements_140_test.py",
+    "advanced_150_test.py",
     "ui_audit.py",
 ]
 

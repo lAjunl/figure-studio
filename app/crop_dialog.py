@@ -68,12 +68,19 @@ class CropView(QWidget):
             "tr": QPointF(r.right(), r.top()),
             "bl": QPointF(r.left(), r.bottom()),
             "br": QPointF(r.right(), r.bottom()),
+            "t": QPointF(r.center().x(), r.top()),
+            "b": QPointF(r.center().x(), r.bottom()),
+            "l": QPointF(r.left(), r.center().y()),
+            "r": QPointF(r.right(), r.center().y()),
         }
 
     def _corner_at(self, pos: QPointF) -> str | None:
-        for corner, point in self._corner_points().items():
+        # Check corners first so tiny crop boxes still prioritize corner grabs.
+        pts = self._corner_points()
+        for key in ("tl", "tr", "bl", "br", "t", "b", "l", "r"):
+            point = pts[key]
             if (point.x() - pos.x()) ** 2 + (point.y() - pos.y()) ** 2 <= 13 ** 2:
-                return corner
+                return key
         return None
 
     # -- state ------------------------------------------------------------
@@ -186,11 +193,18 @@ class CropView(QWidget):
 
         for corner, point in self._corner_points().items():
             hot = corner == self._hover_corner
-            half = 6.0 if hot else 5.0
-            box = QRectF(point.x() - half, point.y() - half, half * 2, half * 2)
             painter.setPen(QPen(QColor(theme.ACCENT), 1.6))
             painter.setBrush(QColor(theme.ACCENT) if hot else QColor("#FFFFFF"))
-            painter.drawRect(box)
+            if corner in ("t", "b"):
+                hw, hh = (9.0, 3.5) if hot else (8.0, 3.0)
+                painter.drawRoundedRect(QRectF(point.x() - hw, point.y() - hh, hw * 2, hh * 2), 2.5, 2.5)
+            elif corner in ("l", "r"):
+                hw, hh = (3.5, 9.0) if hot else (3.0, 8.0)
+                painter.drawRoundedRect(QRectF(point.x() - hw, point.y() - hh, hw * 2, hh * 2), 2.5, 2.5)
+            else:
+                half = 6.0 if hot else 5.0
+                box = QRectF(point.x() - half, point.y() - half, half * 2, half * 2)
+                painter.drawRect(box)
 
     # -- mouse ------------------------------------------------------------
     def _image_pos(self, pos: QPointF) -> QPointF:
@@ -225,6 +239,10 @@ class CropView(QWidget):
                 self.setCursor(Qt.SizeFDiagCursor)
             elif corner in ("tr", "bl"):
                 self.setCursor(Qt.SizeBDiagCursor)
+            elif corner in ("t", "b"):
+                self.setCursor(Qt.SizeVerCursor)
+            elif corner in ("l", "r"):
+                self.setCursor(Qt.SizeHorCursor)
             elif self._crop_rect().contains(point):
                 self.setCursor(Qt.OpenHandCursor)
             else:
@@ -252,6 +270,42 @@ class CropView(QWidget):
         self, crop: list[float], corner: str, pos: QPointF
     ) -> list[float]:
         x, y, w, h = crop
+        if corner in ("t", "b", "l", "r"):
+            if corner == "t":
+                bottom = y + h
+                ny = max(0.0, min(bottom - MIN_FRACTION, pos.y()))
+                nh = bottom - ny
+                nx, nw = x, w
+            elif corner == "b":
+                nh = max(MIN_FRACTION, min(1.0 - y, pos.y() - y))
+                nx, ny, nw = x, y, w
+            elif corner == "l":
+                right = x + w
+                nx = max(0.0, min(right - MIN_FRACTION, pos.x()))
+                nw = right - nx
+                ny, nh = y, h
+            else:  # "r"
+                nw = max(MIN_FRACTION, min(1.0 - x, pos.x() - x))
+                nx, ny, nh = x, y, h
+            if self.ratio > 0:
+                image_ratio = self.image.width() / max(1, self.image.height())
+                target = self.ratio / image_ratio
+                if corner in ("t", "b"):
+                    cx = nx + nw / 2.0
+                    nw = min(1.0, nh * target)
+                    nh = nw / max(1e-6, target)
+                    if corner == "t":
+                        ny = (y + h) - nh
+                    nx = max(0.0, min(1.0 - nw, cx - nw / 2.0))
+                else:
+                    cy = ny + nh / 2.0
+                    nh = min(1.0, nw / max(1e-6, target))
+                    nw = nh * target
+                    if corner == "l":
+                        nx = (x + w) - nw
+                    ny = max(0.0, min(1.0 - nh, cy - nh / 2.0))
+            return _clamp_crop([nx, ny, nw, nh])
+
         anchor_x = x + w if corner in ("tl", "bl") else x
         anchor_y = y + h if corner in ("tl", "tr") else y
         new_w = abs(pos.x() - anchor_x)

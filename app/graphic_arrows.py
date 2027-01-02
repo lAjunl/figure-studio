@@ -32,9 +32,10 @@ SHAPE_LABELS = {
     "bracket": "方括号",
     "brace": "花括号",
     "textbox": "文本框",
+    "scalebar": "显微标尺",
 }
 SHAPE_GROUPS = (
-    ("文字与箭头", ("textbox", "block", "double", "bent", "curved", "cycle", "chevron", "taper")),
+    ("文字与箭头", ("textbox", "scalebar", "block", "double", "bent", "curved", "cycle", "chevron", "taper")),
     ("基础形状", ("rect", "round_rect", "ellipse", "triangle", "diamond", "hexagon", "parallelogram")),
     ("科研符号", ("cylinder", "document", "bracket", "brace")),
 )
@@ -257,8 +258,29 @@ def _textbox(w: float, h: float) -> QPainterPath:
     return path
 
 
-def build_shape_path(kind: str, w: float, h: float) -> QPainterPath:
+def _scalebar(w: float, h: float, ticks: bool = True) -> QPainterPath:
+    bar_h = max(0.75, min(h * (0.26 if ticks else 0.48), 3.2))
+    bar = QPainterPath()
+    bar.addRect(0.0, (h - bar_h) / 2.0, w, bar_h)
+    if not ticks:
+        bar.setFillRule(Qt.WindingFill)
+        return bar
+    tick_w = max(0.65, min(w * 0.08, bar_h * 0.95))
+    tick_top = h * 0.08
+    tick_h = max(bar_h, h * 0.84)
+    left_tick = QPainterPath()
+    left_tick.addRect(0.0, tick_top, tick_w, tick_h)
+    right_tick = QPainterPath()
+    right_tick.addRect(max(0.0, w - tick_w), tick_top, tick_w, tick_h)
+    out = bar.united(left_tick).united(right_tick)
+    out.setFillRule(Qt.WindingFill)
+    return out
+
+
+def build_shape_path(kind: str, w: float, h: float, ticks: bool = True) -> QPainterPath:
     w, h = max(1.0, float(w)), max(1.0, float(h))
+    if kind == "scalebar":
+        return _scalebar(w, h, ticks=ticks)
     builder = {
         "block": _block, "double": _double, "bent": _bent,
         "curved": _curved, "cycle": _cycle, "chevron": _chevron,
@@ -412,6 +434,22 @@ def shape_icon(kind: str, size: int = 38) -> QPixmap:
         painter.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, "T")
         painter.end()
         return pixmap
+    if kind == "scalebar":
+        font = annotation_font("Times New Roman")
+        font.setBold(True)
+        font.setPixelSize(max(9, int(size * 0.29)))
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(QRectF(0, 3, size, size * 0.45), Qt.AlignCenter, "μm")
+        pen = QPen(QColor(theme.TEXT), 2.2, Qt.SolidLine, Qt.FlatCap)
+        painter.setPen(pen)
+        y = size * 0.68
+        x0, x1 = 6.0, size - 6.0
+        painter.drawLine(QPointF(x0, y), QPointF(x1, y))
+        painter.drawLine(QPointF(x0, y - 4.5), QPointF(x0, y + 4.5))
+        painter.drawLine(QPointF(x1, y - 4.5), QPointF(x1, y + 4.5))
+        painter.end()
+        return pixmap
     path = build_shape_path(kind, 32.0, 20.0)
     bounds = path.boundingRect()
     if bounds.width() > 0 and bounds.height() > 0:
@@ -439,6 +477,7 @@ class GraphicShapeItem(QGraphicsItem):
         self._label_path = QPainterPath()
         self._label_box = QRectF()
         self._has_label = False
+        self._label_offset_override: tuple[float, float] | None = None
         self._margin = 0.0
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setAcceptedMouseButtons(Qt.LeftButton)
@@ -446,7 +485,12 @@ class GraphicShapeItem(QGraphicsItem):
 
     def _build(self) -> None:
         self.prepareGeometryChange()
-        path = build_shape_path(self.settings.kind, self._w, self._h)
+        path = build_shape_path(
+            self.settings.kind,
+            self._w,
+            self._h,
+            ticks=bool(getattr(self.settings, "scalebar_ticks", True)),
+        )
         if self.settings.flip_h:
             flip = QTransform()
             flip.translate(self._w, 0)
@@ -534,9 +578,12 @@ class GraphicShapeItem(QGraphicsItem):
             center = QPointF(self._w + gap + box_w / 2, self._h / 2)
         else:
             center = QPointF(self._w / 2, self._h / 2)
-        center += QPointF(
-            self.settings.label_offset_x_mm, self.settings.label_offset_y_mm
+        ox, oy = (
+            self._label_offset_override
+            if self._label_offset_override is not None
+            else (self.settings.label_offset_x_mm, self.settings.label_offset_y_mm)
         )
+        center += QPointF(ox, oy)
         box = QRectF(
             center.x() - box_w / 2, center.y() - box_h / 2, box_w, box_h
         )
@@ -544,6 +591,12 @@ class GraphicShapeItem(QGraphicsItem):
         self._label_path = path
         self._label_box = box
         self._has_label = True
+
+    def set_label_offset_override(self, offset: tuple[float, float] | None) -> None:
+        self.prepareGeometryChange()
+        self._label_offset_override = offset
+        self._build_label()
+        self.update()
 
     def _label_pen(self, style: str) -> Qt.PenStyle:
         return {
@@ -601,19 +654,63 @@ class GraphicShapeItem(QGraphicsItem):
         )
         return "#FFFFFF" if luminance < 0.55 else "#1D1D1F"
 
+    def _effective_label_rect(self, tight_ink: bool = False) -> QRectF:
+        if not self._has_label:
+            return QRectF()
+        has_box = bool(
+            self.settings.label_background_enabled
+            or (self.settings.label_border_style and self.settings.label_border_style != "none")
+        )
+        base = QRectF(self._label_box) if (has_box or not tight_ink) else self._label_path.boundingRect()
+        if self.settings.label_border_style and self.settings.label_border_style != "none":
+            half = max(0.03, self.settings.label_border_width_pt * MM_PER_INCH / 72.0) / 2.0
+            base = base.adjusted(-half, -half, half, half)
+        if not self.settings.label_rotate_with_shape and abs(self.rotation()) > 1e-6:
+            center = self._label_box.center()
+            tr = QTransform()
+            tr.translate(center.x(), center.y())
+            tr.rotate(-self.rotation())
+            tr.translate(-center.x(), -center.y())
+            base = tr.mapRect(base)
+        return base
+
+    def _export_extent(self) -> QRectF:
+        """Exact painted extent without editor selection or hit-test slack."""
+        has_body = bool(self.settings.fill_enabled or self.settings.border_width_pt > 0)
+        rect = QRectF()
+        if has_body:
+            half = max(0.0, self.settings.border_width_pt * MM_PER_INCH / 72.0) / 2.0
+            rect = self._path.boundingRect().adjusted(-half, -half, half, half)
+        if self._has_label:
+            lrect = self._effective_label_rect(tight_ink=True)
+            rect = lrect if rect.isNull() else rect.united(lrect)
+        return rect
+
+    def external_label_contains(self, scene_pos: QPointF) -> bool:
+        """True if ``scene_pos`` hits an external (non-inside) shape label."""
+        if not self._has_label:
+            return False
+        if (self.settings.label_placement or "inside") == "inside":
+            return False
+        local = self.mapFromScene(scene_pos)
+        return self._effective_label_rect(tight_ink=False).adjusted(-0.5, -0.5, 0.5, 0.5).contains(local)
+
     def boundingRect(self) -> QRectF:
         pen = max(0.0, self.settings.border_width_pt * MM_PER_INCH / 72.0)
         rect = self._path.boundingRect().adjusted(
             -pen - 1.0, -pen - 1.0, pen + 1.0, pen + 1.0
         )
         if self._has_label:
-            rect = rect.united(self._label_box.adjusted(-0.6, -0.6, 0.6, 0.6))
+            lrect = self._effective_label_rect(tight_ink=False)
+            rect = rect.united(lrect.adjusted(-0.6, -0.6, 0.6, 0.6))
         return rect
 
     def shape(self) -> QPainterPath:
         path = QPainterPath(self._path)
+        if self.settings.kind in ("textbox", "scalebar"):
+            path.addRect(QRectF(0, 0, self._w, self._h))
         if self._has_label:
-            path.addRect(self._label_box.adjusted(-0.4, -0.4, 0.4, 0.4))
+            path.addRect(self._effective_label_rect(tight_ink=False).adjusted(-0.4, -0.4, 0.4, 0.4))
         return path
 
     def paint(self, painter: QPainter, option, widget=None) -> None:

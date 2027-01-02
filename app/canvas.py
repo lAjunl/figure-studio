@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .arrow_router import inflate, nearest_anchor, route_arrow
+from .arrow_router import _round_corners, inflate, nearest_anchor, route_arrow, side_point
 from .graphic_arrows import GraphicShapeItem, annotation_font, text_path
 from .layout import Rect
 from .models import BorderSettings, LabelSettings, Panel, Project
@@ -73,6 +73,8 @@ class PanelItem(QGraphicsItem):
         self.drag_hover = False
         self._path_cache_key = None
         self._path = QPainterPath()
+        self._preview_src_key = None
+        self._preview_image: QImage | None = None
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setAcceptedMouseButtons(Qt.LeftButton)
         self.setZValue(20)
@@ -115,6 +117,10 @@ class PanelItem(QGraphicsItem):
         base = self.visual_rect()
         return base.adjusted(-pad, -pad, pad, pad)
 
+    def _effective_label_position(self) -> str:
+        override = getattr(self.panel, "label_position_override", "") or ""
+        return override if override else (self.labels.position or "inside")
+
     def _export_extent(self) -> QRectF:
         """Exact painted extent (no editor selection slack)."""
         rect = self.rect
@@ -126,7 +132,10 @@ class PanelItem(QGraphicsItem):
             path = self._label_path()
             origin = self._label_origin(path)
             label_rect = path.boundingRect().translated(origin)
-            if self.labels.halo:
+            if getattr(self.labels, "bg_enabled", False):
+                bpad = max(0.2, getattr(self.labels, "bg_padding_mm", 0.7))
+                label_rect = label_rect.adjusted(-bpad, -bpad, bpad, bpad)
+            elif self.labels.halo:
                 halo = max(0.0, self.labels.halo_width_mm)
                 label_rect = label_rect.adjusted(-halo, -halo, halo, halo)
             rect = rect.united(label_rect)
@@ -157,20 +166,46 @@ class PanelItem(QGraphicsItem):
 
     def _label_origin(self, path: QPainterPath) -> QPointF:
         base = self.visual_rect()
-        x = base.left() + self.labels.offset_x_mm
-        if self.labels.position == "outside":
-            y = base.top() - self.labels.offset_y_mm - path.boundingRect().height()
-        else:
-            y = base.top() + self.labels.offset_y_mm
-        return QPointF(x, y)
+        bounds = path.boundingRect()
+        lw, lh = bounds.width(), bounds.height()
+        ox, oy = self.labels.offset_x_mm, self.labels.offset_y_mm
+        pos = self._effective_label_position()
+        if pos == "inside_tr":
+            return QPointF(base.right() - ox - lw, base.top() + oy)
+        if pos == "inside_bl":
+            return QPointF(base.left() + ox, base.bottom() - oy - lh)
+        if pos == "inside_br":
+            return QPointF(base.right() - ox - lw, base.bottom() - oy - lh)
+        if pos == "outside":
+            return QPointF(base.left() + ox, base.top() - oy - lh)
+        if pos == "outside_left":
+            return QPointF(base.left() - ox - lw, base.top() + oy)
+        return QPointF(base.left() + ox, base.top() + oy)
 
     def boundingRect(self) -> QRectF:
         # A little slack for the selection outline, which is painted cosmetically.
         return self._export_extent().adjusted(-0.8, -0.8, 0.8, 0.8)
 
     # -- painting ---------------------------------------------------------
-    def _source_rect(self) -> QRectF:
+    def _active_image(self) -> QImage:
         img = self.image
+        if img.isNull():
+            return img
+        scene = self.scene()
+        if (scene is not None and getattr(scene, "exporting", False)) or max(
+            img.width(), img.height()
+        ) <= 1800:
+            return img
+        key = img.cacheKey()
+        if self._preview_src_key != key or self._preview_image is None:
+            self._preview_image = img.scaled(
+                1600, 1600, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            self._preview_src_key = key
+        return self._preview_image
+
+    def _source_rect(self, img: QImage | None = None) -> QRectF:
+        img = self.image if img is None else img
         if img.isNull():
             return QRectF()
         x, y, w, h = self.crop
@@ -180,14 +215,14 @@ class PanelItem(QGraphicsItem):
         )
 
     def _draw_image(self, painter: QPainter) -> None:
-        img = self.image
+        img = self._active_image()
         if img.isNull():
             painter.setPen(QPen(QColor(theme.BORDER_STRONG), 0.2))
             painter.setBrush(QColor("#FAFAFB"))
             painter.drawRect(self.rect)
             return
 
-        source = self._source_rect()
+        source = self._source_rect(img)
         if self.fit == "fill":
             painter.drawImage(self.rect, img, source)
             return
@@ -245,7 +280,14 @@ class PanelItem(QGraphicsItem):
         painter.save()
         painter.translate(origin)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        if self.labels.halo:
+        if getattr(self.labels, "bg_enabled", False):
+            bpad = max(0.2, getattr(self.labels, "bg_padding_mm", 0.7))
+            radius = max(0.0, getattr(self.labels, "bg_radius_mm", 0.6))
+            box = path.boundingRect().adjusted(-bpad, -bpad, bpad, bpad)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(getattr(self.labels, "bg_color", "#FFFFFF")))
+            painter.drawRoundedRect(box, radius, radius)
+        elif self.labels.halo:
             halo = QPen(QColor(self.labels.halo_color))
             halo.setWidthF(max(0.05, self.labels.halo_width_mm * 2.0))
             halo.setJoinStyle(Qt.RoundJoin)
@@ -290,11 +332,12 @@ class PanelItem(QGraphicsItem):
 class ArrowItem(QGraphicsItem):
     """A connector between two panel items, anchored on panel edges."""
 
-    def __init__(self, settings, from_item: PanelItem, to_item: PanelItem):
+    def __init__(self, settings, from_item: PanelItem, to_item: PanelItem, margin: float = 0.0):
         super().__init__()
         self.settings = settings
         self.from_item = from_item
         self.to_item = to_item
+        self._margin = float(margin)
         self.setAcceptedMouseButtons(Qt.LeftButton)
         self.setFlag(QGraphicsItem.ItemIsSelectable, True)
         self.setCursor(Qt.PointingHandCursor)
@@ -314,6 +357,10 @@ class ArrowItem(QGraphicsItem):
         self._label2_box = QRectF()
         self._has_label2 = False
         self._edit_label_target = "primary"
+        self._label_offset_override: tuple[bool, float, float] | None = None
+        self._waypoint_override: tuple[int, QPointF] | None = None
+        self._roi_override: list[float] | None = None
+        self._roi_scene_rect = QRectF()
         self._from_override: tuple[str, float] | None = None
         self._to_override: tuple[str, float] | None = None
         self.from_side_used = "left"
@@ -365,12 +412,119 @@ class ArrowItem(QGraphicsItem):
             scene.resolve_crossings()
             scene.refresh_arrow_labels()
 
+    def set_waypoint_override(self, override: tuple[int, QPointF] | None) -> None:
+        self._waypoint_override = override
+        self.refresh()
+        scene = self.scene()
+        if scene is not None:
+            scene.resolve_crossings()
+            scene.refresh_arrow_labels()
+
+    def set_roi_override(self, roi: list[float] | None) -> None:
+        self._roi_override = roi
+        self.refresh()
+        scene = self.scene()
+        if scene is not None:
+            scene.refresh_arrow_labels()
+
+    def _build_callout(self, r0: QRectF, r1: QRectF) -> None:
+        self.setZValue(24)
+        raw = self._roi_override or getattr(self.settings, "roi_rect", None) or [0.35, 0.35, 0.3, 0.3]
+        if len(raw) != 4:
+            raw = [0.35, 0.35, 0.3, 0.3]
+        rw = max(0.04, min(1.0, float(raw[2])))
+        rh = max(0.04, min(1.0, float(raw[3])))
+        rx = max(0.0, min(1.0 - rw, float(raw[0])))
+        ry = max(0.0, min(1.0 - rh, float(raw[1])))
+        roi = QRectF(
+            r0.x() + rx * r0.width(),
+            r0.y() + ry * r0.height(),
+            max(1.0, rw * r0.width()),
+            max(1.0, rh * r0.height()),
+        )
+        self._roi_scene_rect = roi
+        dx = r1.center().x() - roi.center().x()
+        dy = r1.center().y() - roi.center().y()
+        if dx >= abs(dy):
+            a1, b1 = roi.topRight(), r1.topLeft()
+            a2, b2 = roi.bottomRight(), r1.bottomLeft()
+        elif -dx >= abs(dy):
+            a1, b1 = roi.topLeft(), r1.topRight()
+            a2, b2 = roi.bottomLeft(), r1.bottomRight()
+        elif dy > abs(dx):
+            a1, b1 = roi.bottomLeft(), r1.topLeft()
+            a2, b2 = roi.bottomRight(), r1.topRight()
+        else:
+            a1, b1 = roi.topLeft(), r1.bottomLeft()
+            a2, b2 = roi.topRight(), r1.bottomRight()
+
+        path = QPainterPath()
+        path.addRect(roi)
+        path.moveTo(a1)
+        path.lineTo(b1)
+        path.moveTo(a2)
+        path.lineTo(b2)
+        self._p0 = QPointF((a1.x() + a2.x()) / 2.0, (a1.y() + a2.y()) / 2.0)
+        self._p1 = QPointF((b1.x() + b2.x()) / 2.0, (b1.y() + b2.y()) / 2.0)
+        self._base_points = []
+        mid_path = QPainterPath(self._p0)
+        mid_path.lineTo(self._p1)
+        self._base_path = mid_path
+        self._path = path
+        self._start_dir = self._normalize(self._p1 - self._p0)
+        self._end_dir = self._start_dir
+        self._build_label()
+
     def _build(self) -> None:
         s = self.settings
         r0 = self._panel_rect(self.from_item)
         r1 = self._panel_rect(self.to_item)
+        if s.style == "callout":
+            self._build_callout(r0, r1)
+            return
+        self.setZValue(10)
+        self._roi_scene_rect = QRectF()
         from_side, from_t = self._from_override or (s.from_side, s.from_t)
         to_side, to_t = self._to_override or (s.to_side, s.to_t)
+
+        raw_wps = getattr(s, "waypoints", None) or []
+        if raw_wps:
+            wps: list[QPointF] = []
+            for idx, pair in enumerate(raw_wps):
+                if self._waypoint_override is not None and self._waypoint_override[0] == idx:
+                    wps.append(QPointF(self._waypoint_override[1]))
+                elif isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                    wps.append(QPointF(self._margin + float(pair[0]), self._margin + float(pair[1])))
+            if wps:
+                if from_side == "auto":
+                    fs, ft = nearest_anchor(r0, wps[0])
+                else:
+                    fs, ft = from_side, from_t
+                if to_side == "auto":
+                    ts, tt = nearest_anchor(r1, wps[-1])
+                else:
+                    ts, tt = to_side, to_t
+                p0 = side_point(r0, fs, ft)
+                p1 = side_point(r1, ts, tt)
+                pts = [p0] + wps + [p1]
+                if s.style == "curve":
+                    pts = _round_corners(pts, 3.2)
+                self._p0 = pts[0]
+                self._p1 = pts[-1]
+                self.from_side_used, self.from_t_used = fs, ft
+                self.to_side_used, self.to_t_used = ts, tt
+                self._base_points = [QPointF(pt) for pt in pts]
+                path = QPainterPath(self._base_points[0])
+                for pt in self._base_points[1:]:
+                    path.lineTo(pt)
+                self._base_path = path
+                self._path = path
+                if len(self._base_points) >= 2:
+                    self._start_dir = self._normalize(self._base_points[1] - self._base_points[0])
+                    self._end_dir = self._normalize(self._base_points[-1] - self._base_points[-2])
+                self._build_label()
+                return
+
         obstacles = self._obstacles() if s.avoid_obstacles else []
         route = route_arrow(
             r0, r1, from_side, from_t, to_side, to_t,
@@ -507,18 +661,58 @@ class ArrowItem(QGraphicsItem):
 
     def _build_label(self) -> None:
         s = self.settings
+        ov = self._label_offset_override
+        ox1, oy1 = (ov[1], ov[2]) if (ov is not None and not ov[0]) else (s.label_offset_x_mm, s.label_offset_y_mm)
+        ox2, oy2 = (
+            (ov[1], ov[2])
+            if (ov is not None and ov[0])
+            else (
+                getattr(s, "label_secondary_offset_x_mm", 0.0),
+                getattr(s, "label_secondary_offset_y_mm", 0.0),
+            )
+        )
         self._has_label, self._label_path, self._label_box = self._build_one_label(
             s.label,
             getattr(s, "label_placement", "free"),
-            s.label_offset_x_mm,
-            s.label_offset_y_mm,
+            ox1,
+            oy1,
         )
         self._has_label2, self._label2_path, self._label2_box = self._build_one_label(
             getattr(s, "label_secondary", ""),
             getattr(s, "label_secondary_placement", "below"),
-            getattr(s, "label_secondary_offset_x_mm", 0.0),
-            getattr(s, "label_secondary_offset_y_mm", 0.0),
+            ox2,
+            oy2,
         )
+
+    def set_label_offset_override(self, override: tuple[bool, float, float] | None) -> None:
+        self.prepareGeometryChange()
+        self._label_offset_override = override
+        self._build_label()
+        self.update()
+        scene = self.scene()
+        if scene is not None:
+            scene.refresh_arrow_labels()
+
+    def _export_extent(self) -> QRectF:
+        """Exact painted extent without editor selection/hit slack."""
+        half_w = max(0.05, self.settings.width_pt * MM_PER_INCH / 72.0) / 2.0
+        rect = self._path.boundingRect().adjusted(-half_w, -half_w, half_w, half_w)
+        if self.settings.style != "callout" and self.settings.head_style != "none":
+            hs = max(0.5, self.settings.head_size_mm) * 0.72 + half_w
+            rect = rect.united(QRectF(self._p1.x() - hs, self._p1.y() - hs, hs * 2, hs * 2))
+            if self.settings.start_head:
+                rect = rect.united(QRectF(self._p0.x() - hs, self._p0.y() - hs, hs * 2, hs * 2))
+        if self._any_label():
+            bhalf = (
+                max(0.03, self.settings.label_border_width_pt * MM_PER_INCH / 72.0) / 2.0
+                if (self.settings.label_border_style and self.settings.label_border_style != "none")
+                else 0.0
+            )
+            if self._has_label:
+                rect = rect.united(self._label_box.adjusted(-bhalf, -bhalf, bhalf, bhalf))
+            if self._has_label2:
+                rect = rect.united(self._label2_box.adjusted(-bhalf, -bhalf, bhalf, bhalf))
+        return rect
 
     def _any_label(self) -> bool:
         return self._has_label or self._has_label2
@@ -661,9 +855,10 @@ class ArrowItem(QGraphicsItem):
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(self._path)
 
-        self._draw_head(painter, self._p1, self._end_dir)
-        if s.start_head:
-            self._draw_head(painter, self._p0, QPointF(-self._start_dir.x(), -self._start_dir.y()))
+        if s.style != "callout":
+            self._draw_head(painter, self._p1, self._end_dir)
+            if s.start_head:
+                self._draw_head(painter, self._p0, QPointF(-self._start_dir.x(), -self._start_dir.y()))
 
 
 
@@ -729,6 +924,7 @@ class FigureScene(QGraphicsScene):
         self.arrow_labels: list[ArrowLabelItem] = []
         self.shape_items: dict[str, GraphicShapeItem] = {}
         self._content = QRectF(0, 0, 180, 100)
+        self.exporting = False
 
     def sync(
         self,
@@ -773,7 +969,7 @@ class FigureScene(QGraphicsScene):
             to_item = self.panel_items.get(arrow.to_panel)
             if from_item is None or to_item is None:
                 continue
-            arrow_item = ArrowItem(arrow, from_item, to_item)
+            arrow_item = ArrowItem(arrow, from_item, to_item, margin=margin)
             self.addItem(arrow_item)
             arrow_item.refresh()
             self.arrow_items.append(arrow_item)
@@ -800,12 +996,14 @@ class FigureScene(QGraphicsScene):
             bounds = item.mapRectToScene(item._export_extent())
             union = bounds if union.isNull() else union.united(bounds)
         for item in self.arrow_items:
-            union = item.sceneBoundingRect() if union.isNull() else union.united(item.sceneBoundingRect())
-        for item in self.arrow_labels:
-            if not item.boundingRect().isNull():
-                union = item.sceneBoundingRect() if union.isNull() else union.united(item.sceneBoundingRect())
+            ab = item._export_extent()
+            if not ab.isNull():
+                union = ab if union.isNull() else union.united(ab)
         for item in self.shape_items.values():
-            union = item.sceneBoundingRect() if union.isNull() else union.united(item.sceneBoundingRect())
+            sb = item._export_extent()
+            if not sb.isNull():
+                mapped = item.mapRectToScene(sb)
+                union = mapped if union.isNull() else union.united(mapped)
         if union.isNull():
             union = QRectF(0, 0, project.layout.canvas_width_mm, 120)
         self._content = union.adjusted(-margin, -margin, margin, margin)
@@ -905,11 +1103,19 @@ class FigureView(QGraphicsView):
     arrowEditRequested = Signal(str)
     arrowDeleteRequested = Signal(str)
     arrowAnchorChanged = Signal(str, str, str, float)
+    arrowLabelOffsetChanged = Signal(str, bool, float, float)
+    arrowWaypointAdded = Signal(str, int, float, float)
+    arrowWaypointMoved = Signal(str, int, float, float)
+    arrowWaypointRemoved = Signal(str, int)
+    arrowRoiChanged = Signal(str, float, float, float, float)
     shapeGeometryChanged = Signal(str, float, float, float, float, float)
+    shapeEditRequested = Signal(str)
+    shapeLabelOffsetChanged = Signal(str, float, float)
     shapesBatchMoved = Signal(list)        # [(shape_id, x, y), ...]
     shapeDeleteRequested = Signal(str)
     batchDeleteRequested = Signal(list, list)  # shape_ids, arrow_ids
     contextAlignRequested = Signal(str)    # left|hcenter|right|top|vcenter|bottom|dist_h|dist_v
+    nudgeRequested = Signal(float, float)  # dx_mm, dy_mm
     manualEditFinished = Signal(str, float, float, float, float)
     undoRequested = Signal()
     redoRequested = Signal()
@@ -931,6 +1137,7 @@ class FigureView(QGraphicsView):
         self.margin_mm = 0.0
         self.canvas_width_mm = 180.0
         self.smart_guides = True
+        self.allow_overlap = False
         self._align_guides: list[_AlignGuide] = []
         self._spacing_guides: list[_SpacingGuide] = []
         self._guide_font = QFont(theme.ui_font_family())
@@ -945,6 +1152,11 @@ class FigureView(QGraphicsView):
         self._shape_action: dict | None = None
         self._marquee_start: QPointF | None = None
         self._marquee_rect: QRectF | None = None
+        self._pan_state: dict | None = None
+        self._space_down = False
+        self._label_drag: dict | None = None
+        self._waypoint_drag: dict | None = None
+        self._roi_drag: dict | None = None
         self._hover_hint = ""
         scene.selectionChanged.connect(self._clear_handle_states)
 
@@ -1037,6 +1249,11 @@ class FigureView(QGraphicsView):
             factor = 1.15 if delta > 0 else 1 / 1.15
             self.set_zoom(self._zoom * factor)
             event.accept()
+        elif event.modifiers() & Qt.ShiftModifier:
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - delta)
+            event.accept()
         else:
             super().wheelEvent(event)
 
@@ -1056,6 +1273,9 @@ class FigureView(QGraphicsView):
         if not self.smart_guides:
             self._clear_snap_guides()
             self.viewport().update()
+
+    def set_allow_overlap(self, enabled: bool) -> None:
+        self.allow_overlap = bool(enabled)
 
     def _clear_snap_guides(self) -> None:
         self._align_guides = []
@@ -1096,6 +1316,8 @@ class FigureView(QGraphicsView):
         return None
 
     def _arrow_anchor_points_view(self, item: ArrowItem) -> dict[str, QPointF]:
+        if item.settings.style == "callout":
+            return {}
         start = QPointF(self.mapFromScene(item._p0))
         end = QPointF(self.mapFromScene(item._p1))
         dx, dy = end.x() - start.x(), end.y() - start.y()
@@ -1107,6 +1329,77 @@ class FigureView(QGraphicsView):
             start = QPointF(start.x() - ux * offset, start.y() - uy * offset)
             end = QPointF(end.x() + ux * offset, end.y() + uy * offset)
         return {"from": start, "to": end}
+
+    def _arrow_waypoint_points_view(self, item: ArrowItem) -> list[QPointF]:
+        if item.settings.style == "callout":
+            return []
+        out: list[QPointF] = []
+        raw_wps = getattr(item.settings, "waypoints", None) or []
+        for idx, pair in enumerate(raw_wps):
+            if item._waypoint_override is not None and item._waypoint_override[0] == idx:
+                pt = item._waypoint_override[1]
+            elif isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                pt = QPointF(self.margin_mm + float(pair[0]), self.margin_mm + float(pair[1]))
+            else:
+                continue
+            out.append(QPointF(self.mapFromScene(pt)))
+        return out
+
+    def _arrow_waypoint_at(self, pos: QPointF) -> int | None:
+        item = self._selected_arrow_item()
+        if item is None:
+            return None
+        for idx, point in enumerate(self._arrow_waypoint_points_view(item)):
+            if (point.x() - pos.x()) ** 2 + (point.y() - pos.y()) ** 2 <= 12 ** 2:
+                return idx
+        return None
+
+    def _callout_handles_view(self, item: ArrowItem) -> dict[str, QPointF]:
+        if item.settings.style != "callout" or item._roi_scene_rect.isEmpty():
+            return {}
+        r = item._roi_scene_rect
+        return {
+            "tl": QPointF(self.mapFromScene(r.topLeft())),
+            "br": QPointF(self.mapFromScene(r.bottomRight())),
+        }
+
+    def _callout_handle_at(self, pos: QPointF) -> str | None:
+        item = self._selected_arrow_item()
+        if item is None or item.settings.style != "callout" or item._roi_scene_rect.isEmpty():
+            return None
+        for key, point in self._callout_handles_view(item).items():
+            if (point.x() - pos.x()) ** 2 + (point.y() - pos.y()) ** 2 <= 12 ** 2:
+                return key
+        scene_pos = self.mapToScene(pos.toPoint())
+        if item._roi_scene_rect.contains(scene_pos):
+            return "move"
+        return None
+
+    @staticmethod
+    def _best_waypoint_insert_index(item: ArrowItem, scene_pos: QPointF, margin: float) -> int:
+        raw_wps = getattr(item.settings, "waypoints", None) or []
+        if not raw_wps:
+            return 0
+        pts = [item._p0] + [
+            QPointF(margin + float(p[0]), margin + float(p[1]))
+            for p in raw_wps if isinstance(p, (list, tuple)) and len(p) >= 2
+        ] + [item._p1]
+        best_idx = len(raw_wps)
+        best_dist = 1e18
+        for seg_i in range(len(pts) - 1):
+            a, b = pts[seg_i], pts[seg_i + 1]
+            vx, vy = b.x() - a.x(), b.y() - a.y()
+            l2 = vx * vx + vy * vy
+            if l2 < 1e-9:
+                proj = a
+            else:
+                t = max(0.0, min(1.0, ((scene_pos.x() - a.x()) * vx + (scene_pos.y() - a.y()) * vy) / l2))
+                proj = QPointF(a.x() + t * vx, a.y() + t * vy)
+            d = math.hypot(scene_pos.x() - proj.x(), scene_pos.y() - proj.y())
+            if d < best_dist:
+                best_dist = d
+                best_idx = seg_i
+        return best_idx
 
     def _arrow_anchor_at(self, pos: QPointF) -> str | None:
         item = self._selected_arrow_item()
@@ -1121,6 +1414,12 @@ class FigureView(QGraphicsView):
         shape_handle = self._shape_handle_at(pos)
         if shape_handle is not None:
             return f"shape:{shape_handle}"
+        wp_idx = self._arrow_waypoint_at(pos)
+        if wp_idx is not None:
+            return f"wp:{wp_idx}"
+        roi_h = self._callout_handle_at(pos)
+        if roi_h is not None:
+            return f"roi:{roi_h}"
         anchor = self._arrow_anchor_at(pos)
         if anchor is not None:
             return f"anchor:{anchor}"
@@ -1142,6 +1441,11 @@ class FigureView(QGraphicsView):
     def _cursor_for_handle(self, key: str):
         if key.startswith("conn:"):
             return Qt.PointingHandCursor
+        if key.startswith("wp:"):
+            return Qt.SizeAllCursor
+        if key.startswith("roi:"):
+            sub = key.split(":", 1)[1]
+            return Qt.SizeFDiagCursor if sub in ("tl", "br") else Qt.OpenHandCursor
         if key.startswith("shape:"):
             handle = key.split(":", 1)[1]
             if handle == "body":
@@ -1893,7 +2197,7 @@ class FigureView(QGraphicsView):
                 y = cy.value if cy is not None else self._clamp_grid(raw_y)
                 if not self._in_bounds(x, y, w, h):
                     continue
-                if self._overlaps_any(x, y, w, h, item.panel.id):
+                if not self.allow_overlap and self._overlaps_any(x, y, w, h, item.panel.id):
                     continue
                 missing = (1 if cx is None else 0) + (1 if cy is None else 0)
                 score = (
@@ -2017,7 +2321,7 @@ class FigureView(QGraphicsView):
                 x2 = anchor_x if moving_right else anchor_x - w2
                 y2 = anchor_y if moving_bottom else anchor_y - h2
                 rr = (x2, y2, w2, h2)
-                if not self._in_bounds(*rr) or self._overlaps_any(*rr, item.panel.id):
+                if not self._in_bounds(*rr) or (not self.allow_overlap and self._overlaps_any(*rr, item.panel.id)):
                     continue
                 score = self._choice_score(cx, prev_x)
                 if best is None or score < best[0]:
@@ -2030,7 +2334,7 @@ class FigureView(QGraphicsView):
                 x2 = anchor_x if moving_right else anchor_x - w2
                 y2 = anchor_y if moving_bottom else anchor_y - h2
                 rr = (x2, y2, w2, h2)
-                if not self._in_bounds(*rr) or self._overlaps_any(*rr, item.panel.id):
+                if not self._in_bounds(*rr) or (not self.allow_overlap and self._overlaps_any(*rr, item.panel.id)):
                     continue
                 score = self._choice_score(cy, prev_y)
                 if best is None or score < best[0]:
@@ -2043,7 +2347,7 @@ class FigureView(QGraphicsView):
                     rect = rect_for(vx, vy)
                     if rect is None or not self._in_bounds(*rect):
                         continue
-                    if self._overlaps_any(*rect, item.panel.id):
+                    if not self.allow_overlap and self._overlaps_any(*rect, item.panel.id):
                         continue
                     missing = (1 if cx is None else 0) + (1 if cy is None else 0)
                     score = (
@@ -2401,12 +2705,222 @@ class FigureView(QGraphicsView):
             self.viewport().setCursor(Qt.OpenHandCursor)
         return result
 
+    def _start_pan(self, pos: QPointF) -> None:
+        self._pan_state = {
+            "start": QPointF(pos),
+            "hbar": self.horizontalScrollBar().value(),
+            "vbar": self.verticalScrollBar().value(),
+        }
+        self.setCursor(Qt.ClosedHandCursor)
+        self.viewport().setCursor(Qt.ClosedHandCursor)
+
+    def _update_pan(self, pos: QPointF) -> None:
+        if self._pan_state is None:
+            return
+        delta = pos - self._pan_state["start"]
+        self.horizontalScrollBar().setValue(self._pan_state["hbar"] - round(delta.x()))
+        self.verticalScrollBar().setValue(self._pan_state["vbar"] - round(delta.y()))
+
+    def _finish_pan(self) -> None:
+        self._pan_state = None
+        if self._space_down:
+            self.setCursor(Qt.OpenHandCursor)
+            self.viewport().setCursor(Qt.OpenHandCursor)
+        else:
+            self.unsetCursor()
+            self.viewport().unsetCursor()
+
+    def _update_label_drag(self, pos: QPointF) -> None:
+        state = self._label_drag
+        if state is None:
+            return
+        if not state["moved"] and (pos - state["start_view"]).manhattanLength() <= 3:
+            return
+        state["moved"] = True
+        self.viewport().setCursor(Qt.ClosedHandCursor)
+        scene_pos = self.mapToScene(pos.toPoint())
+        if state["kind"] == "arrow":
+            delta = scene_pos - state["start_scene"]
+            nx = round((state["orig"][0] + delta.x()) * 10) / 10
+            ny = round((state["orig"][1] + delta.y()) * 10) / 10
+            state["cur"] = (nx, ny)
+            state["arrow_item"].set_label_offset_override((state["secondary"], nx, ny))
+        elif state["kind"] == "shape":
+            shape_item: GraphicShapeItem = state["shape_item"]
+            d_local = shape_item.mapFromScene(scene_pos) - shape_item.mapFromScene(state["start_scene"])
+            nx = round((state["orig"][0] + d_local.x()) * 10) / 10
+            ny = round((state["orig"][1] + d_local.y()) * 10) / 10
+            state["cur"] = (nx, ny)
+            shape_item.set_label_offset_override((nx, ny))
+        self.viewport().update()
+
+    def _finish_label_drag(self) -> None:
+        state = self._label_drag
+        self._label_drag = None
+        self.viewport().unsetCursor()
+        if state is None:
+            return
+        if state["kind"] == "arrow":
+            arrow_item: ArrowItem = state["arrow_item"]
+            arrow_item.set_label_offset_override(None)
+            if state["moved"] and "cur" in state:
+                nx, ny = state["cur"]
+                self.arrowLabelOffsetChanged.emit(
+                    arrow_item.settings.id, state["secondary"], nx, ny
+                )
+        elif state["kind"] == "shape":
+            shape_item: GraphicShapeItem = state["shape_item"]
+            shape_item.set_label_offset_override(None)
+            if state["moved"] and "cur" in state:
+                nx, ny = state["cur"]
+                self.shapeLabelOffsetChanged.emit(shape_item.settings.id, nx, ny)
+        self.viewport().update()
+
+    def _cancel_label_drag(self) -> None:
+        state = self._label_drag
+        self._label_drag = None
+        self.viewport().unsetCursor()
+        if state is None:
+            return
+        if state["kind"] == "arrow":
+            state["arrow_item"].set_label_offset_override(None)
+        elif state["kind"] == "shape":
+            state["shape_item"].set_label_offset_override(None)
+        self.viewport().update()
+
+    def _start_waypoint_drag(self, idx: int, pos: QPointF) -> None:
+        arrow = self._selected_arrow_item()
+        if arrow is None:
+            return
+        self._waypoint_drag = {"arrow": arrow, "idx": idx}
+        self._active_handle = f"wp:{idx}"
+        self.viewport().setCursor(Qt.SizeAllCursor)
+        self._update_waypoint_drag(pos, snap=True)
+
+    def _update_waypoint_drag(self, pos: QPointF, snap: bool = True) -> None:
+        if self._waypoint_drag is None:
+            return
+        arrow: ArrowItem = self._waypoint_drag["arrow"]
+        idx: int = self._waypoint_drag["idx"]
+        scene_pos = self.mapToScene(pos.toPoint())
+        cx = scene_pos.x() - self.margin_mm
+        cy = scene_pos.y() - self.margin_mm
+        if snap:
+            cx = round(cx * 2) / 2
+            cy = round(cy * 2) / 2
+        self._waypoint_drag["cur"] = (round(cx, 2), round(cy, 2))
+        arrow.set_waypoint_override((idx, QPointF(self.margin_mm + cx, self.margin_mm + cy)))
+        self.viewport().update()
+
+    def _finish_waypoint_drag(self) -> None:
+        state = self._waypoint_drag
+        self._waypoint_drag = None
+        self._active_handle = None
+        self.viewport().unsetCursor()
+        if state is None:
+            return
+        arrow: ArrowItem = state["arrow"]
+        arrow.set_waypoint_override(None)
+        if "cur" in state:
+            cx, cy = state["cur"]
+            self.arrowWaypointMoved.emit(arrow.settings.id, state["idx"], cx, cy)
+        self.viewport().update()
+
+    def _cancel_waypoint_drag(self) -> None:
+        state = self._waypoint_drag
+        self._waypoint_drag = None
+        self._active_handle = None
+        self.viewport().unsetCursor()
+        if state is not None:
+            state["arrow"].set_waypoint_override(None)
+        self.viewport().update()
+
+    def _start_roi_drag(self, handle: str, pos: QPointF) -> None:
+        arrow = self._selected_arrow_item()
+        if arrow is None:
+            return
+        raw = getattr(arrow.settings, "roi_rect", None) or [0.35, 0.35, 0.3, 0.3]
+        self._roi_drag = {
+            "arrow": arrow,
+            "handle": handle,
+            "orig": [float(v) for v in raw[:4]],
+            "start_scene": self.mapToScene(pos.toPoint()),
+        }
+        self._active_handle = f"roi:{handle}"
+        self.viewport().setCursor(
+            Qt.SizeFDiagCursor if handle in ("tl", "br") else Qt.ClosedHandCursor
+        )
+
+    def _update_roi_drag(self, pos: QPointF) -> None:
+        state = self._roi_drag
+        if state is None:
+            return
+        arrow: ArrowItem = state["arrow"]
+        r0 = arrow._panel_rect(arrow.from_item)
+        if r0.width() < 1e-6 or r0.height() < 1e-6:
+            return
+        scene_pos = self.mapToScene(pos.toPoint())
+        ox, oy, ow, oh = state["orig"]
+        handle = state["handle"]
+        if handle == "move":
+            dx = (scene_pos.x() - state["start_scene"].x()) / r0.width()
+            dy = (scene_pos.y() - state["start_scene"].y()) / r0.height()
+            nx = max(0.0, min(1.0 - ow, ox + dx))
+            ny = max(0.0, min(1.0 - oh, oy + dy))
+            cur = [round(nx, 4), round(ny, 4), round(ow, 4), round(oh, 4)]
+        elif handle == "br":
+            px = (scene_pos.x() - r0.x()) / r0.width()
+            py = (scene_pos.y() - r0.y()) / r0.height()
+            nw = max(0.05, min(1.0 - ox, px - ox))
+            nh = max(0.05, min(1.0 - oy, py - oy))
+            cur = [round(ox, 4), round(oy, 4), round(nw, 4), round(nh, 4)]
+        else:  # "tl"
+            px = (scene_pos.x() - r0.x()) / r0.width()
+            py = (scene_pos.y() - r0.y()) / r0.height()
+            right, bottom = ox + ow, oy + oh
+            nx = max(0.0, min(right - 0.05, px))
+            ny = max(0.0, min(bottom - 0.05, py))
+            cur = [round(nx, 4), round(ny, 4), round(right - nx, 4), round(bottom - ny, 4)]
+        state["cur"] = cur
+        arrow.set_roi_override(cur)
+        self.viewport().update()
+
+    def _finish_roi_drag(self) -> None:
+        state = self._roi_drag
+        self._roi_drag = None
+        self._active_handle = None
+        self.viewport().unsetCursor()
+        if state is None:
+            return
+        arrow: ArrowItem = state["arrow"]
+        arrow.set_roi_override(None)
+        if "cur" in state:
+            nx, ny, nw, nh = state["cur"]
+            self.arrowRoiChanged.emit(arrow.settings.id, nx, ny, nw, nh)
+        self.viewport().update()
+
+    def _cancel_roi_drag(self) -> None:
+        state = self._roi_drag
+        self._roi_drag = None
+        self._active_handle = None
+        self.viewport().unsetCursor()
+        if state is not None:
+            state["arrow"].set_roi_override(None)
+        self.viewport().update()
+
     # -- drag to swap -----------------------------------------------------
     def mousePressEvent(self, event) -> None:
         if self.read_only:
             super().mousePressEvent(event)
             return
         if self._animating:
+            event.accept()
+            return
+        if event.button() == Qt.MiddleButton or (
+            event.button() == Qt.LeftButton and self._space_down
+        ):
+            self.setFocus()
+            self._start_pan(event.position())
             event.accept()
             return
         if event.button() == Qt.LeftButton:
@@ -2418,7 +2932,36 @@ class FigureView(QGraphicsView):
                 event.accept()
                 return
             item = self.itemAt(event.position().toPoint())
+            scene_pos = self.mapToScene(event.position().toPoint())
             multi_mod = bool(event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier))
+            if isinstance(item, ArrowLabelItem) and not multi_mod:
+                self.setFocus()
+                self.scene().clearSelection()
+                item.arrow.setSelected(True)
+                s = item.arrow.settings
+                is_sec = bool(
+                    item.arrow._has_label2
+                    and item.arrow._label2_box.adjusted(-0.8, -0.8, 0.8, 0.8).contains(scene_pos)
+                )
+                orig = (
+                    (
+                        getattr(s, "label_secondary_offset_x_mm", 0.0),
+                        getattr(s, "label_secondary_offset_y_mm", 0.0),
+                    )
+                    if is_sec
+                    else (s.label_offset_x_mm, s.label_offset_y_mm)
+                )
+                self._label_drag = {
+                    "kind": "arrow",
+                    "arrow_item": item.arrow,
+                    "secondary": is_sec,
+                    "start_scene": scene_pos,
+                    "start_view": QPointF(event.position()),
+                    "moved": False,
+                    "orig": orig,
+                }
+                event.accept()
+                return
             if isinstance(item, GraphicShapeItem):
                 self.setFocus()
                 if multi_mod:
@@ -2428,7 +2971,33 @@ class FigureView(QGraphicsView):
                 if not item.isSelected():
                     self.scene().clearSelection()
                     item.setSelected(True)
+                if item.external_label_contains(scene_pos):
+                    self._label_drag = {
+                        "kind": "shape",
+                        "shape_item": item,
+                        "start_scene": scene_pos,
+                        "start_view": QPointF(event.position()),
+                        "moved": False,
+                        "orig": (
+                            item.settings.label_offset_x_mm,
+                            item.settings.label_offset_y_mm,
+                        ),
+                    }
+                    event.accept()
+                    return
                 self._start_shape_action(item, "move", "body", event.position())
+                event.accept()
+                return
+            wp_idx = self._arrow_waypoint_at(event.position())
+            if wp_idx is not None:
+                self.setFocus()
+                self._start_waypoint_drag(wp_idx, event.position())
+                event.accept()
+                return
+            roi_h = self._callout_handle_at(event.position())
+            if roi_h is not None:
+                self.setFocus()
+                self._start_roi_drag(roi_h, event.position())
                 event.accept()
                 return
             anchor = self._arrow_anchor_at(event.position())
@@ -2491,6 +3060,24 @@ class FigureView(QGraphicsView):
         if self.read_only:
             super().mouseMoveEvent(event)
             return
+        if self._pan_state is not None:
+            self._update_pan(event.position())
+            event.accept()
+            return
+        if self._label_drag is not None:
+            self._update_label_drag(event.position())
+            event.accept()
+            return
+        if self._waypoint_drag is not None:
+            self._update_waypoint_drag(
+                event.position(), snap=not bool(event.modifiers() & Qt.AltModifier)
+            )
+            event.accept()
+            return
+        if self._roi_drag is not None:
+            self._update_roi_drag(event.position())
+            event.accept()
+            return
         if self._shape_action is not None:
             self._update_shape_action(
                 event.position(),
@@ -2543,6 +3130,22 @@ class FigureView(QGraphicsView):
     def mouseReleaseEvent(self, event) -> None:
         if self.read_only:
             super().mouseReleaseEvent(event)
+            return
+        if self._pan_state is not None:
+            self._finish_pan()
+            event.accept()
+            return
+        if self._label_drag is not None:
+            self._finish_label_drag()
+            event.accept()
+            return
+        if self._waypoint_drag is not None:
+            self._finish_waypoint_drag()
+            event.accept()
+            return
+        if self._roi_drag is not None:
+            self._finish_roi_drag()
+            event.accept()
             return
         if self._shape_action is not None:
             self._finish_shape_action()
@@ -2601,7 +3204,25 @@ class FigureView(QGraphicsView):
         if self.read_only:
             super().mouseDoubleClickEvent(event)
             return
+        if self._label_drag is not None:
+            self._cancel_label_drag()
         item = self.itemAt(event.position().toPoint())
+        if isinstance(item, ArrowLabelItem):
+            scene_pos = self.mapToScene(event.position().toPoint())
+            if (
+                item.arrow._has_label2
+                and item.arrow._label2_box.adjusted(-0.8, -0.8, 0.8, 0.8).contains(scene_pos)
+            ):
+                item.arrow._edit_label_target = "secondary"
+            else:
+                item.arrow._edit_label_target = "primary"
+            self.arrowEditRequested.emit(item.arrow.settings.id)
+            event.accept()
+            return
+        if isinstance(item, GraphicShapeItem):
+            self.shapeEditRequested.emit(item.settings.id)
+            event.accept()
+            return
         if isinstance(item, ArrowItem):
             self.arrowEditRequested.emit(item.settings.id)
             event.accept()
@@ -2609,12 +3230,31 @@ class FigureView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat() and not self.read_only:
+            self._space_down = True
+            if self._pan_state is None:
+                self.setCursor(Qt.OpenHandCursor)
+                self.viewport().setCursor(Qt.OpenHandCursor)
+            event.accept()
+            return
         if event.matches(QKeySequence.Undo):
             self.undoRequested.emit()
             event.accept()
             return
         if event.matches(QKeySequence.Redo):
             self.redoRequested.emit()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and self._label_drag is not None:
+            self._cancel_label_drag()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and self._waypoint_drag is not None:
+            self._cancel_waypoint_drag()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and self._roi_drag is not None:
+            self._cancel_roi_drag()
             event.accept()
             return
         if event.key() == Qt.Key_Escape and self._marquee_start is not None:
@@ -2655,7 +3295,45 @@ class FigureView(QGraphicsView):
                 self.arrowDeleteRequested.emit(arrow_ids[0])
                 event.accept()
                 return
+        if (
+            not self.read_only
+            and event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
+        ):
+            selected = self.scene().selectedItems()
+            has_shapes = any(isinstance(i, GraphicShapeItem) for i in selected)
+            has_manual_panels = self.manual_mode and any(
+                isinstance(i, PanelItem) for i in selected
+            )
+            if has_shapes or has_manual_panels:
+                mods = event.modifiers()
+                step = (
+                    5.0 if (mods & Qt.ShiftModifier)
+                    else (0.2 if (mods & Qt.AltModifier) else 1.0)
+                )
+                dx = -step if event.key() == Qt.Key_Left else (step if event.key() == Qt.Key_Right else 0.0)
+                dy = -step if event.key() == Qt.Key_Up else (step if event.key() == Qt.Key_Down else 0.0)
+                self.nudgeRequested.emit(dx, dy)
+                event.accept()
+                return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self._space_down = False
+            if self._pan_state is None:
+                self.unsetCursor()
+                self.viewport().unsetCursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        if self._space_down:
+            self._space_down = False
+            if self._pan_state is None:
+                self.unsetCursor()
+                self.viewport().unsetCursor()
+        super().focusOutEvent(event)
 
     def contextMenuEvent(self, event) -> None:
         if self.read_only:
@@ -2666,6 +3344,39 @@ class FigureView(QGraphicsView):
         panels = [i for i in selected if isinstance(i, PanelItem)] if self.manual_mode else []
         count = len(shapes) if len(shapes) >= 2 else len(panels)
         if count < 2:
+            hit = self.itemAt(event.pos())
+            arrow = hit if isinstance(hit, ArrowItem) else self._selected_arrow_item()
+            if arrow is not None and arrow.settings.style != "callout":
+                self.scene().clearSelection()
+                arrow.setSelected(True)
+                pos_f = QPointF(event.pos())
+                scene_pos = self.mapToScene(event.pos())
+                wp_idx = self._arrow_waypoint_at(pos_f)
+                menu = QMenu(self)
+                if wp_idx is not None:
+                    del_act = menu.addAction("删除此拐点")
+                    del_act.triggered.connect(
+                        lambda checked=False, aid=arrow.settings.id, i=wp_idx:
+                        self.arrowWaypointRemoved.emit(aid, i)
+                    )
+                else:
+                    ins_idx = self._best_waypoint_insert_index(arrow, scene_pos, self.margin_mm)
+                    cx = round((scene_pos.x() - self.margin_mm) * 2) / 2
+                    cy = round((scene_pos.y() - self.margin_mm) * 2) / 2
+                    add_act = menu.addAction("在此处添加拐点")
+                    add_act.triggered.connect(
+                        lambda checked=False, aid=arrow.settings.id, i=ins_idx, x=cx, y=cy:
+                        self.arrowWaypointAdded.emit(aid, i, x, y)
+                    )
+                if getattr(arrow.settings, "waypoints", None):
+                    menu.addSeparator()
+                    rst_act = menu.addAction("重置为自动路由")
+                    rst_act.triggered.connect(
+                        lambda checked=False, aid=arrow.settings.id:
+                        self.arrowWaypointRemoved.emit(aid, -1)
+                    )
+                menu.exec(event.globalPos())
+                return
             super().contextMenuEvent(event)
             return
         menu = QMenu(self)
@@ -2769,6 +3480,26 @@ class FigureView(QGraphicsView):
                     QColor(0, 113, 227, 55) if hot else QColor(255, 255, 255, 210)
                 )
                 painter.drawEllipse(point, radius, radius)
+            for idx, point in enumerate(self._arrow_waypoint_points_view(arrow)):
+                key = f"wp:{idx}"
+                hot = key in (self._hover_handle, self._active_handle)
+                r = 6.2 if hot else 4.8
+                diamond = QPolygonF([
+                    QPointF(point.x(), point.y() - r),
+                    QPointF(point.x() + r, point.y()),
+                    QPointF(point.x(), point.y() + r),
+                    QPointF(point.x() - r, point.y()),
+                ])
+                painter.setPen(QPen(QColor("#FFFFFF" if hot else theme.ACCENT), 1.6))
+                painter.setBrush(QColor(theme.ACCENT) if hot else QColor("#FFFFFF"))
+                painter.drawPolygon(diamond)
+            for hkey, point in self._callout_handles_view(arrow).items():
+                key = f"roi:{hkey}"
+                hot = key in (self._hover_handle, self._active_handle)
+                half = 5.8 if hot else 4.5
+                painter.setPen(QPen(QColor("#FFFFFF" if hot else theme.ACCENT), 1.5))
+                painter.setBrush(QColor(theme.ACCENT) if hot else QColor("#FFFFFF"))
+                painter.drawRect(QRectF(point.x() - half, point.y() - half, half * 2, half * 2))
             painter.restore()
             return
         item = self._selected_panel_item()

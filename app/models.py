@@ -51,6 +51,15 @@ LABEL_FORMAT_OPTIONS = [
     ("1  数字", "number"),
 ]
 
+LABEL_POSITION_OPTIONS = [
+    ("图内左上", "inside"),
+    ("图内右上", "inside_tr"),
+    ("图内左下", "inside_bl"),
+    ("图内右下", "inside_br"),
+    ("图外上方", "outside"),
+    ("图外左侧", "outside_left"),
+]
+
 
 # ---------------------------------------------------------------------------
 # Settings groups
@@ -71,6 +80,10 @@ class LabelSettings:
     halo_color: str = "#FFFFFF"
     halo_width_mm: float = 0.35
     fmt: str = "paren_lower"
+    bg_enabled: bool = False
+    bg_color: str = "#FFFFFF"
+    bg_padding_mm: float = 0.7
+    bg_radius_mm: float = 0.6
 
 
 @dataclass
@@ -101,6 +114,7 @@ class LayoutSettings:
     grid_fit: str = "contain"         # contain | cover
     grid_cell_height_mm: float = 0.0  # 0 -> derive from mean aspect
     smart_guides: bool = True         # align/space guides while dragging panels
+    allow_overlap: bool = False       # allow inset/overlapping panels in manual mode
 
 
 @dataclass
@@ -122,8 +136,10 @@ class ArrowSettings:
     to_side: str = "auto"
     from_t: float = 0.5               # 0..1 along the chosen side
     to_t: float = 0.5
-    style: str = "straight"           # straight | curve | elbow
+    style: str = "straight"           # straight | curve | elbow | callout
     curvature: float = 0.25
+    waypoints: list[list[float]] = field(default_factory=list)  # [[x_mm, y_mm], ...] content coords
+    roi_rect: list[float] = field(default_factory=lambda: [0.35, 0.35, 0.3, 0.3])  # normalized [x,y,w,h] on from_panel
     avoid_obstacles: bool = True
     line_hop: bool = True
     hop_radius_mm: float = 2.0
@@ -190,6 +206,7 @@ class GraphicShape:
     label_rotate_with_shape: bool = False
     label_align: str = "center"       # left | center | right
     label_wrap: bool = True           # wrap inside shape width
+    scalebar_ticks: bool = True       # end-cap ticks for kind == "scalebar"
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +226,7 @@ class Panel:
     detected_kind: str = ""
     layout_weight: float = 0.0        # 0 = auto
     show_label: bool = True
+    label_position_override: str = "" # "" = follow global LabelSettings.position
     manual_rect: list[float] | None = None   # x, y, w, h in mm
     aspect_locked: bool = True
     fit_mode: str = "contain"         # contain | cover (manual, unlocked)
@@ -280,18 +298,32 @@ class Project:
         title and no filled panel captions the result is an empty string (a
         bare "Fig. 1." prefix is never emitted on its own).
         """
+        is_zh = getattr(self.caption, "language", "en") == "zh"
         head = self.caption.prefix.strip()
         title = self.caption.title.strip()
         parts = []
         for i, panel in enumerate(self.panels):
             text = panel.caption.strip()
             if text:
-                if text.endswith("."):
+                if text.endswith((".", "。")):
                     text = text[:-1].rstrip()
                 parts.append(f"{self.marker(i)} {text}")
         body = self.caption.separator.join(parts)
         if not title and not body:
             return ""
+        if is_zh:
+            zh_ends = ("。", ".", "？", "?", "！", "!")
+            if title:
+                if not title.endswith(zh_ends):
+                    title += "。"
+                head = f"{head} {title}" if head else title
+            if head and body:
+                out = f"{head}{body}" if head.endswith("。") else f"{head} {body}"
+            else:
+                out = head or body
+            if out and self.caption.trailing_period and not out.endswith(zh_ends):
+                out += "。"
+            return out
         if title:
             if not title.endswith((".", "?", "!")):
                 title += "."

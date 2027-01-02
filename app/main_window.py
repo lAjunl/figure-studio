@@ -12,7 +12,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QStackedWidget, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from . import exporter, project_io, theme
@@ -54,6 +55,35 @@ class _InlineEdit(QLineEdit):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _MultiInlineEdit(QPlainTextEdit):
+    committed = Signal()
+    cancelled = Signal()
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, value: str) -> None:
+        self.setPlainText(value)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.cancelled.emit()
+            event.accept()
+            return
+        if (
+            event.key() in (Qt.Key_Return, Qt.Key_Enter)
+            and (event.modifiers() & Qt.ControlModifier)
+        ):
+            self.committed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.committed.emit()
 
 
 def cropped_image(image: QImage, crop) -> QImage:
@@ -357,6 +387,7 @@ class MainWindow(QMainWindow):
         add("导出 PNG…", "Ctrl+E", self.export_png)
         add("导出 TIFF…", None, self.export_tiff)
         add("导出 PDF…", None, self.export_pdf)
+        add("导出 SVG…", None, self.export_svg)
         add("复制图片到剪贴板", None, self.copy_figure_image)
         add("复制图注", "Ctrl+Shift+C", self.copy_caption)
         file_menu.addSeparator()
@@ -442,11 +473,19 @@ class MainWindow(QMainWindow):
         self.view.arrowEditRequested.connect(self._edit_arrow_label)
         self.view.arrowDeleteRequested.connect(self._remove_arrow)
         self.view.arrowAnchorChanged.connect(self._on_arrow_anchor)
+        self.view.arrowLabelOffsetChanged.connect(self._on_arrow_label_offset)
+        self.view.arrowWaypointAdded.connect(self._on_arrow_waypoint_added)
+        self.view.arrowWaypointMoved.connect(self._on_arrow_waypoint_moved)
+        self.view.arrowWaypointRemoved.connect(self._on_arrow_waypoint_removed)
+        self.view.arrowRoiChanged.connect(self._on_arrow_roi_changed)
         self.view.shapeGeometryChanged.connect(self._on_shape_geometry)
+        self.view.shapeEditRequested.connect(self._edit_shape_label)
+        self.view.shapeLabelOffsetChanged.connect(self._on_shape_label_offset)
         self.view.shapesBatchMoved.connect(self._on_shapes_batch_moved)
         self.view.shapeDeleteRequested.connect(self._remove_shape)
         self.view.batchDeleteRequested.connect(self._remove_batch)
         self.view.contextAlignRequested.connect(self.align_or_distribute_selected)
+        self.view.nudgeRequested.connect(self._on_nudge)
         self.view.manualEditFinished.connect(self._on_manual_edit)
         self.view.undoRequested.connect(self._undo)
         self.view.redoRequested.connect(self._redo)
@@ -463,6 +502,10 @@ class MainWindow(QMainWindow):
         self.inspector.exportOptionsChanged.connect(self._update_export_info)
         self.inspector.arrowAddRequested.connect(self._add_arrow)
         self.inspector.arrowRemoveRequested.connect(self._remove_arrow)
+        self.inspector.convertToManualRequested.connect(self.convert_to_manual_layout)
+        self.inspector.arrowResetWaypointsRequested.connect(
+            lambda aid: self._on_arrow_waypoint_removed(aid, -1)
+        )
 
     # ------------------------------------------------------------------
     # state helpers
@@ -528,6 +571,9 @@ class MainWindow(QMainWindow):
         self.view.set_canvas_width(settings.canvas_width_mm)
         self.view.set_smart_guides(
             bool(getattr(settings, "smart_guides", True))
+        )
+        self.view.set_allow_overlap(
+            bool(getattr(settings, "allow_overlap", False))
         )
         self.view.set_manual_mode(mode == "manual")
         self._sync_selection = True
@@ -668,7 +714,9 @@ class MainWindow(QMainWindow):
         self._ensure_manual_rects()
         snapshot = self._snapshot_state()
         panel.manual_rect = [x, y, w, h]
-        self._resolve_manual_collisions(panel_id)
+        allow_ov = bool(getattr(self.project.layout, "allow_overlap", False))
+        if not allow_ov:
+            self._resolve_manual_collisions(panel_id)
         self._push_undo(snapshot)
 
         moves = self._manual_moves()
@@ -679,7 +727,29 @@ class MainWindow(QMainWindow):
             )
         else:
             self._apply_layout(fit=False)
-        self.statusBar().showMessage("手动布局已更新，其他图片自动让位", 3000)
+        msg = "手动布局已更新（允许重叠插图）" if allow_ov else "手动布局已更新，其他图片自动让位"
+        self.statusBar().showMessage(msg, 3000)
+
+    def convert_to_manual_layout(self) -> bool:
+        if not self.project.panels:
+            self.statusBar().showMessage("请先导入图片", 2500)
+            return False
+        if self.project.layout.mode == "manual" and self.composed:
+            return False
+        if not self._rects:
+            self._rects = layout_panels(self.project.panels, self.project.layout)
+        snapshot = self._snapshot_state()
+        self.composed = True
+        self.project.composed = True
+        for panel, rect in zip(self.project.panels, self._rects):
+            panel.manual_rect = [round(rect.x, 2), round(rect.y, 2), round(rect.w, 2), round(rect.h, 2)]
+        self.project.layout.mode = "manual"
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self.inspector.bind(self.project)
+        self._apply_layout(fit=False)
+        self.statusBar().showMessage("已转为手动布局（保留当前位置），Ctrl+Z 可还原", 4000)
+        return True
 
     def _crop_panel(self, panel_id: str) -> None:
         panel = next((p for p in self.project.panels if p.id == panel_id), None)
@@ -1602,6 +1672,226 @@ class MainWindow(QMainWindow):
         self._select_scene_arrow(arrow_id)
         self.statusBar().showMessage("箭头锚点已更新", 3000)
 
+    def _on_arrow_waypoint_added(
+        self, arrow_id: str, index: int, x_mm: float, y_mm: float
+    ) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        snapshot = self._snapshot_state()
+        wps = [list(p) for p in (getattr(arrow, "waypoints", None) or [])]
+        idx = max(0, min(len(wps), int(index)))
+        wps.insert(idx, [round(float(x_mm), 2), round(float(y_mm), 2)])
+        arrow.waypoints = wps
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage("已添加箭头拐点（可拖动调整，右键可删除或重置）", 3500)
+
+    def _on_arrow_waypoint_moved(
+        self, arrow_id: str, index: int, x_mm: float, y_mm: float
+    ) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        wps = [list(p) for p in (getattr(arrow, "waypoints", None) or [])]
+        if not (0 <= index < len(wps)):
+            return
+        nx, ny = round(float(x_mm), 2), round(float(y_mm), 2)
+        if abs(wps[index][0] - nx) < 1e-6 and abs(wps[index][1] - ny) < 1e-6:
+            return
+        snapshot = self._snapshot_state()
+        wps[index] = [nx, ny]
+        arrow.waypoints = wps
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage("箭头拐点已更新", 2500)
+
+    def _on_arrow_waypoint_removed(self, arrow_id: str, index: int) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        wps = [list(p) for p in (getattr(arrow, "waypoints", None) or [])]
+        if not wps:
+            return
+        snapshot = self._snapshot_state()
+        if index < 0:
+            arrow.waypoints = []
+            msg = "已重置为自动避让路由"
+        elif 0 <= index < len(wps):
+            wps.pop(index)
+            arrow.waypoints = wps
+            msg = "已删除箭头拐点"
+        else:
+            return
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage(msg, 3000)
+
+    def _on_arrow_roi_changed(
+        self, arrow_id: str, rx: float, ry: float, rw: float, rh: float
+    ) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        new_roi = [round(rx, 4), round(ry, 4), round(rw, 4), round(rh, 4)]
+        if getattr(arrow, "roi_rect", None) == new_roi:
+            return
+        snapshot = self._snapshot_state()
+        arrow.roi_rect = new_roi
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage("局部放大框区域已更新", 2500)
+
+    def _on_arrow_label_offset(
+        self, arrow_id: str, is_secondary: bool, ox: float, oy: float
+    ) -> None:
+        arrow = next((a for a in self.project.arrows if a.id == arrow_id), None)
+        if arrow is None:
+            return
+        cur_x = getattr(arrow, "label_secondary_offset_x_mm", 0.0) if is_secondary else arrow.label_offset_x_mm
+        cur_y = getattr(arrow, "label_secondary_offset_y_mm", 0.0) if is_secondary else arrow.label_offset_y_mm
+        if abs(cur_x - ox) < 1e-6 and abs(cur_y - oy) < 1e-6:
+            return
+        snapshot = self._snapshot_state()
+        if is_secondary:
+            arrow.label_secondary_offset_x_mm = ox
+            arrow.label_secondary_offset_y_mm = oy
+        else:
+            arrow.label_offset_x_mm = ox
+            arrow.label_offset_y_mm = oy
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_arrow(arrow_id)
+        self.statusBar().showMessage("箭头文字位置已更新", 2500)
+
+    def _on_shape_label_offset(
+        self, shape_id: str, ox: float, oy: float
+    ) -> None:
+        shape = next((s for s in self.project.shapes if s.id == shape_id), None)
+        if shape is None:
+            return
+        if abs(shape.label_offset_x_mm - ox) < 1e-6 and abs(shape.label_offset_y_mm - oy) < 1e-6:
+            return
+        snapshot = self._snapshot_state()
+        shape.label_offset_x_mm = ox
+        shape.label_offset_y_mm = oy
+        self._push_undo(snapshot)
+        self._set_dirty(True)
+        self._resync()
+        self._select_scene_shape(shape_id)
+        self.statusBar().showMessage("标注文字位置已更新", 2500)
+
+    def _edit_shape_label(self, shape_id: str) -> None:
+        item = self.scene.shape_items.get(shape_id)
+        if item is None:
+            return
+        shape = item.settings
+        if self._inline_editor is not None:
+            self._inline_editor.deleteLater()
+            self._inline_editor = None
+
+        editor = _MultiInlineEdit(self.view.viewport())
+        font = annotation_font(
+            getattr(shape, "label_font_family", "Times New Roman")
+        )
+        font.setPointSizeF(max(8.0, min(18.0, shape.label_font_size_pt)))
+        font.setBold(shape.label_bold)
+        font.setItalic(shape.label_italic)
+        editor.setFont(font)
+        editor.setPlainText(shape.label)
+        editor.setPlaceholderText("输入标注文字（Enter 换行，Ctrl+Enter 完成）")
+        editor.setStyleSheet(
+            "QPlainTextEdit { background: #FFFFFF; border: 1.5px solid #0071E3;"
+            " border-radius: 6px; padding: 4px 6px; color: #1D1D1F; }"
+        )
+        scene_box = item.mapRectToScene(
+            item._label_box if item._has_label else QRect(0, 0, int(max(12, item._w)), int(max(8, item._h)))
+        )
+        view_rect = self.view.mapFromScene(scene_box).boundingRect()
+        width = max(150, min(380, view_rect.width() + 44))
+        lines = max(2, shape.label.count("\n") + 1)
+        height = max(56, min(180, lines * 22 + 20))
+        editor.setFixedSize(width, height)
+        cx, cy = view_rect.center().x(), view_rect.center().y()
+        vp = self.view.viewport().rect()
+        editor.move(
+            max(4, min(vp.width() - width - 4, cx - width // 2)),
+            max(4, min(vp.height() - height - 4, cy - height // 2)),
+        )
+        editor.selectAll()
+        editor.show()
+        editor.setFocus()
+        self._inline_editor = editor
+        done = [False]
+
+        def finish(commit: bool) -> None:
+            if done[0]:
+                return
+            done[0] = True
+            new_text = editor.toPlainText().strip()
+            changed = commit and (new_text != shape.label)
+            if changed:
+                snapshot = self._snapshot_state()
+                shape.label = new_text
+                self._push_undo(snapshot)
+                self._set_dirty(True)
+            editor.hide()
+            editor.deleteLater()
+            self._inline_editor = None
+            self.view.setFocus()
+            if changed:
+                self._resync()
+                self._select_scene_shape(shape_id)
+
+        editor.committed.connect(lambda: finish(True))
+        editor.cancelled.connect(lambda: finish(False))
+
+    def _on_nudge(self, dx: float, dy: float) -> None:
+        selected = self.scene.selectedItems()
+        shapes = [i.settings for i in selected if isinstance(i, GraphicShapeItem)]
+        panels = [i.panel for i in selected if isinstance(i, PanelItem)]
+        if shapes:
+            snapshot = self._snapshot_state()
+            for s in shapes:
+                s.x = round(max(0.0, s.x + dx), 2)
+                s.y = round(max(0.0, s.y + dy), 2)
+            self._push_undo(snapshot, tag="nudge:shapes", coalesce=True)
+            self._set_dirty(True)
+            self._resync()
+            self._sync_selection = True
+            self.scene.clearSelection()
+            for s in shapes:
+                if s.id in self.scene.shape_items:
+                    self.scene.shape_items[s.id].setSelected(True)
+            self._sync_selection = False
+        elif panels and self.project.layout.mode == "manual":
+            self._ensure_manual_rects()
+            snapshot = self._snapshot_state()
+            max_w = self.project.layout.canvas_width_mm
+            for p in panels:
+                if p.manual_rect and len(p.manual_rect) == 4:
+                    w = p.manual_rect[2]
+                    p.manual_rect[0] = round(max(0.0, min(max_w - w, p.manual_rect[0] + dx)), 2)
+                    p.manual_rect[1] = round(max(0.0, p.manual_rect[1] + dy), 2)
+            self._push_undo(snapshot, tag="nudge:panels", coalesce=True)
+            self._set_dirty(True)
+            self._apply_layout(fit=False)
+            self._sync_selection = True
+            self.scene.clearSelection()
+            for p in panels:
+                if p.id in self.scene.panel_items:
+                    self.scene.panel_items[p.id].setSelected(True)
+            self._sync_selection = False
+
     def add_graphic_arrow(self, kind: str) -> None:
         if not self.project.panels:
             self.statusBar().showMessage("请先导入图片，再添加图形形状", 3000)
@@ -1610,6 +1900,8 @@ class MainWindow(QMainWindow):
             kind = "block"
         if kind == "textbox":
             width, height = 36.0, 14.0
+        elif kind == "scalebar":
+            width, height = 22.0, 4.5
         elif kind in ("bent", "curved", "cycle"):
             width, height = 22.0, 22.0
         elif kind in ("bracket", "brace"):
@@ -1642,6 +1934,24 @@ class MainWindow(QMainWindow):
                 label_align="center",
                 label_wrap=True,
             )
+        elif kind == "scalebar":
+            shape = GraphicShape(
+                kind="scalebar", x=round(x, 1), y=round(y, 1),
+                w=width, h=height,
+                fill_enabled=True,
+                fill_color="#1D1D1F",
+                border_color="#FFFFFF",
+                border_width_pt=0.35,
+                label="50 μm",
+                label_color="#1D1D1F",
+                label_auto_color=False,
+                label_bold=True,
+                label_font_size_pt=8.5,
+                label_placement="above",
+                label_padding_mm=0.3,
+                label_wrap=False,
+                scalebar_ticks=True,
+            )
         else:
             shape = GraphicShape(
                 kind=kind, x=round(x, 1), y=round(y, 1),
@@ -1655,7 +1965,9 @@ class MainWindow(QMainWindow):
         self._resync()
         self._select_scene_shape(shape.id)
         if kind == "textbox":
-            self.statusBar().showMessage("已添加文本框，支持换行、缩放和旋转", 4000)
+            self.statusBar().showMessage("已添加文本框，双击可原位编辑，支持换行、缩放和旋转", 4000)
+        elif kind == "scalebar":
+            self.statusBar().showMessage("已添加显微标尺（宽度即物理长度 mm，双击可改如 50 μm / 200 nm）", 4500)
         else:
             self.statusBar().showMessage("已添加图形形状，可拖动、缩放和旋转", 4000)
 
@@ -1773,6 +2085,7 @@ class MainWindow(QMainWindow):
         png = menu.addAction("导出 PNG…")
         tiff = menu.addAction("导出 TIFF…")
         pdf = menu.addAction("导出 PDF…")
+        svg = menu.addAction("导出 SVG…")
         menu.addSeparator()
         copy_img = menu.addAction("复制图片到剪贴板")
         copy = menu.addAction("复制图注")
@@ -1780,6 +2093,7 @@ class MainWindow(QMainWindow):
         png.triggered.connect(self.export_png)
         tiff.triggered.connect(self.export_tiff)
         pdf.triggered.connect(self.export_pdf)
+        svg.triggered.connect(self.export_svg)
         copy_img.triggered.connect(self.copy_figure_image)
         copy.triggered.connect(self.copy_caption)
         point = self.export_btn.mapToGlobal(QPoint(0, self.export_btn.height() + 4))
@@ -1797,12 +2111,36 @@ class MainWindow(QMainWindow):
     def _do_export(self, kind: str, parent=None) -> None:
         if not self.composed:
             return
-        if kind == "png":
+        if kind == "copy_image":
+            self.copy_figure_image()
+        elif kind == "png":
             self.export_png(parent)
         elif kind == "tiff":
             self.export_tiff(parent)
+        elif kind == "svg":
+            self.export_svg(parent)
         else:
             self.export_pdf(parent)
+
+    def export_svg(self, parent=None) -> None:
+        if not self.composed:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出 SVG", self._default_export_path(".svg"), "SVG 矢量图 (*.svg)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".svg"):
+            path += ".svg"
+        try:
+            exporter.export_svg(
+                self.scene, path,
+                transparent=self.inspector.export_transparent(),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+            return
+        self.statusBar().showMessage(f"已导出 {Path(path).name}", 6000)
 
     def export_tiff(self, parent=None) -> None:
         if not self.composed:

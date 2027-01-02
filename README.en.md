@@ -26,7 +26,7 @@
 
 ![Figure Studio main window](docs/images/main-window.png)
 
-Figure Studio is a Windows desktop tool for composing scientific multi-panel figures. It imports images, lays them out in equal-height rows based on aspect ratio, adds `(a)(b)` panel labels, optional dashed borders, dual-label arrows, standalone text boxes, free-form graphic annotations, and an English journal-style caption. Figures are exported as PNG, TIFF or vector PDF. All layout units are millimetres, with a maximum canvas width of 210 mm (A4 width).
+Figure Studio is a Windows desktop tool for composing scientific multi-panel figures. It imports images, lays them out in equal-height rows based on aspect ratio, adds `(a)(b)` panel labels, optional dashed borders, dual-label & manual-waypoint arrows, zoom-in ROI callouts, microscopy scale bars, standalone text boxes, free-form graphic annotations, and English or Chinese journal-style captions. Figures are exported as PNG, TIFF, vector PDF, or vector SVG. All layout units are millimetres, with a maximum canvas width of 210 mm (A4 width).
 
 ## Download
 
@@ -51,18 +51,18 @@ The complete guide is available in Chinese in [docs/USER_GUIDE.md](docs/USER_GUI
 
 - Five layouts: content-aware auto, horizontal rows, vertical stack, grid, and manual.
 - Equal-height rows with aspect-ratio-based widths; “fit on one page” heuristics.
-- Manual editing with drag, corner resize, aspect lock, collision push animation, undo/redo.
-- Smart alignment guides: snap moving/resizing panels to other panels' edges and centers, equal spacing, and canvas edges/center, with blue guides and millimetre gap labels; hold `Alt` to bypass.
-- Non-destructive crop, auto white-border trim, ratio presets, per-panel content-type override.
-- Times New Roman panel labels, optional dashed borders, per-panel label toggle and override.
-- Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, obstacle avoidance, crossing hops, and simultaneous **primary + secondary multi-line labels**.
-- Standalone frameless **text box** (`textbox`) and 18 research-oriented graphic shapes with word/character wrapping, alignment, fill, border styles, rotation, flip, opacity, layering, and shape-to-shape/canvas smart alignment (`Alt` to bypass).
+- Manual editing with drag, corner resize, aspect lock, collision push animation, optional **allow-overlap mode for inset panels**, one-click **convert auto layout to manual**, arrow-key nudge (`1 mm` / `5 mm` / `0.2 mm`), and Middle/`Space+Left` canvas panning.
+- Smart alignment guides for both panels and shapes/textboxes (`Alt` to bypass).
+- Non-destructive 8-handle crop (corners + edge midpoints), auto white-border trim, ratio presets, per-panel content-type override, and high-resolution preview proxy caching (exports always render full native resolution).
+- Times New Roman panel labels across **6 positions** (inside 4 corners, outside top, Nature-style outside left), optional **rounded background badge** for dark microscopy images, and per-panel position/text override.
+- Arrows with canvas drag-to-connect, arbitrary edge anchors, straight/curve/elbow routing, **zoom-in ROI callout boxes**, obstacle avoidance, **manual intermediate waypoints**, crossing hops, and simultaneous **primary + secondary multi-line labels** (double-click to edit, drag directly to offset).
+- Standalone frameless **text box**, **microscopy scale bar** (`scalebar` with toggleable end-cap ticks), and 18 research-oriented graphic shapes with double-click inline multi-line editing, word/character wrapping, alignment, fill, border styles, rotation, flip, opacity, and layering.
 - Pinned three-tab right inspector (`Layout` / `Annotate` / `Export`) with collapsible cards and contextual detail hiding.
 - Multi-select, marquee box select, `Ctrl`/`Shift`-click toggle, batch drag, batch delete, align/distribute (context menu and Edit → Arrange), and copy/paste/duplicate (`Ctrl+C`, `Ctrl+V`, `Ctrl+D`).
 - Clipboard image paste (`Ctrl+V`), copy figure image, `Ctrl+O` and drag-and-drop `.figureproj` opening, periodic autosave & crash recovery, and orphan `_assets` cleanup on save.
 - Undo/redo covers inspector properties, captions, borders, layout, image import/delete/reorder; text typing and slider drags are coalesced into one step.
-- Optional English journal caption with prefix, title sentence, separator and trailing period.
-- PNG (selectable dpi, transparent background), TIFF and vector PDF export with journal width/DPI presets (single/1.5/double column, 300/600 dpi).
+- One-click switch between **English (`Fig. 1.`)** and **Chinese (`图 1`)** caption templates with optional title sentence, separator, and trailing period.
+- Tight ink-bounded PNG (selectable dpi, transparent background), TIFF, vector PDF, and **vector SVG** export with journal width/DPI presets (single/1.5/double column, 300/600 dpi).
 - `.figureproj` project files with a copied `_assets` image folder.
 
 ### Smart alignment

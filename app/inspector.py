@@ -18,8 +18,9 @@ from .graphic_arrows import (
     shape_icon,
 )
 from .models import (
-    LABEL_FORMAT_OPTIONS, ArrowSettings, BorderSettings, CaptionSettings,
-    GraphicShape, LabelSettings, LayoutSettings, Panel, Project,
+    LABEL_FORMAT_OPTIONS, LABEL_POSITION_OPTIONS, ArrowSettings,
+    BorderSettings, CaptionSettings, GraphicShape, LabelSettings,
+    LayoutSettings, Panel, Project,
 )
 from .widgets import (
     ColorButton, MultiLineEdit, Section, SegmentedControl, SliderRow,
@@ -40,6 +41,8 @@ class Inspector(QScrollArea):
     cropRequested = Signal(str)
     shapeAddRequested = Signal(str)
     shapeDeleteRequested = Signal(str)
+    convertToManualRequested = Signal()
+    arrowResetWaypointsRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -218,6 +221,24 @@ class Inspector(QScrollArea):
         smart_hint.setWordWrap(True)
         sec.add_full(smart_hint)
 
+        self.overlap_row = QWidget()
+        ovh = QHBoxLayout(self.overlap_row)
+        ovh.setContentsMargins(0, 0, 0, 0)
+        ovh.setSpacing(8)
+        ov_lab = QLabel("允许重叠（插图）")
+        ov_lab.setObjectName("FieldLabel")
+        ov_lab.setFixedWidth(96)
+        self.allow_overlap = ToggleSwitch()
+        ovh.addWidget(ov_lab)
+        ovh.addWidget(self.allow_overlap)
+        ovh.addStretch(1)
+        sec.add_full(self.overlap_row)
+        self.overlap_row.setVisible(False)
+
+        self.to_manual_btn = make_button("转为手动微调（保留当前排版）", ghost=True)
+        self.to_manual_btn.clicked.connect(self.convertToManualRequested.emit)
+        sec.add_full(self.to_manual_btn)
+
         self.layout_hint = QLabel("自动：按纵横比选择横向或纵向")
         self.layout_hint.setObjectName("Hint")
         self.layout_hint.setWordWrap(True)
@@ -261,8 +282,8 @@ class Inspector(QScrollArea):
         sec.add_full(style_row)
 
         self.label_position = QComboBox()
-        self.label_position.addItem("图内左上", "inside")
-        self.label_position.addItem("图外左上", "outside")
+        for text, value in LABEL_POSITION_OPTIONS:
+            self.label_position.addItem(text, value)
         sec.add_field("位置", self.label_position)
 
         self.label_color = ColorButton("#000000")
@@ -287,6 +308,20 @@ class Inspector(QScrollArea):
         sec.add_full(halo_row)
         self.halo_width = SliderRow("描边宽度", 0.1, 1.5, 0.35, 0.05, " mm", 2)
         sec.add_full(self.halo_width)
+
+        bg_row = QWidget()
+        bgh = QHBoxLayout(bg_row)
+        bgh.setContentsMargins(0, 0, 0, 0)
+        bgh.setSpacing(8)
+        bg_lab = QLabel("底色角标")
+        bg_lab.setObjectName("FieldLabel")
+        bg_lab.setFixedWidth(88)
+        self.label_bg_enabled = ToggleSwitch()
+        self.label_bg_color = ColorButton("#FFFFFF")
+        bgh.addWidget(bg_lab)
+        bgh.addWidget(self.label_bg_enabled)
+        bgh.addWidget(self.label_bg_color, 1)
+        sec.add_full(bg_row)
 
         return sec
 
@@ -398,7 +433,8 @@ class Inspector(QScrollArea):
         self.arrow_style.addItem("直线", "straight")
         self.arrow_style.addItem("曲线", "curve")
         self.arrow_style.addItem("折线", "elbow")
-        sec.add_field("走线", self.arrow_style)
+        self.arrow_style.addItem("局部放大引出框", "callout")
+        sec.add_field("走线 / 类型", self.arrow_style)
 
         self.arrow_curvature = SliderRow("曲率", 0.0, 0.8, 0.25, 0.05, "", 2)
         sec.add_full(self.arrow_curvature)
@@ -452,6 +488,10 @@ class Inspector(QScrollArea):
         sh.addStretch(1)
         sec.add_full(start_row)
 
+        self.arrow_reset_wp_btn = make_button("重置自动路由（清除拐点）", ghost=True)
+        self.arrow_reset_wp_btn.clicked.connect(self._on_arrow_reset_waypoints)
+        sec.add_full(self.arrow_reset_wp_btn)
+
         self.arrow_delete_btn = make_button("删除箭头", "trash", danger=True)
         self.arrow_delete_btn.clicked.connect(self._on_arrow_remove)
         sec.add_full(self.arrow_delete_btn)
@@ -474,7 +514,8 @@ class Inspector(QScrollArea):
             self.arrow_avoid, self.arrow_hop, self.arrow_hop_radius,
             self.arrow_style, self.arrow_curvature, self.arrow_color,
             self.arrow_width, self.arrow_dashed, self.arrow_head,
-            self.arrow_head_size, self.arrow_start_head, self.arrow_delete_btn,
+            self.arrow_head_size, self.arrow_start_head,
+            self.arrow_reset_wp_btn, self.arrow_delete_btn,
         ]
         self._set_arrow_enabled(False)
         return sec
@@ -592,11 +633,21 @@ class Inspector(QScrollArea):
 
     def _build_shape_section(self) -> Section:
         sec = Section("文本框与形状", collapsible=True, collapsed=False)
+        quick_row = QWidget()
+        qrh = QHBoxLayout(quick_row)
+        qrh.setContentsMargins(0, 0, 0, 0)
+        qrh.setSpacing(8)
         self.add_textbox_btn = make_button("添加文本框", "plus", primary=True)
+        self.add_scalebar_btn = make_button("添加标尺", "plus")
         self.add_textbox_btn.clicked.connect(
             lambda: self.shapeAddRequested.emit("textbox")
         )
-        sec.add_full(self.add_textbox_btn)
+        self.add_scalebar_btn.clicked.connect(
+            lambda: self.shapeAddRequested.emit("scalebar")
+        )
+        qrh.addWidget(self.add_textbox_btn, 1)
+        qrh.addWidget(self.add_scalebar_btn, 1)
+        sec.add_full(quick_row)
 
         hint = QLabel("点击下方图标添加形状；选中后展开属性设置")
         hint.setObjectName("Hint")
@@ -672,6 +723,20 @@ class Inspector(QScrollArea):
         fh.addWidget(self.shape_flip)
         fh.addStretch(1)
         sec.add_full(flip_row)
+
+        self.shape_ticks_row = QWidget()
+        tkh = QHBoxLayout(self.shape_ticks_row)
+        tkh.setContentsMargins(0, 0, 0, 0)
+        tkh.setSpacing(8)
+        tk_lab = QLabel("标尺端帽 |---|")
+        tk_lab.setObjectName("FieldLabel")
+        tk_lab.setFixedWidth(88)
+        self.shape_scalebar_ticks = ToggleSwitch()
+        self.shape_scalebar_ticks.setChecked(True)
+        tkh.addWidget(tk_lab)
+        tkh.addWidget(self.shape_scalebar_ticks)
+        tkh.addStretch(1)
+        sec.add_full(self.shape_ticks_row)
 
         fill_row = QWidget()
         fh2 = QHBoxLayout(fill_row)
@@ -836,11 +901,13 @@ class Inspector(QScrollArea):
             for r in range(self._shape_detail_start_row, sec._grid_rows)
             if sec.grid.itemAtPosition(r, 0) is not None
             and sec.grid.itemAtPosition(r, 0).widget() is not None
+            and sec.grid.itemAtPosition(r, 0).widget() is not self.shape_ticks_row
         ]
 
         self.shape_widgets = [
             self.shape_kind, self.shape_w, self.shape_h,
             self.shape_rotation, self.shape_opacity, self.shape_flip,
+            self.shape_scalebar_ticks,
             self.shape_fill_enabled, self.shape_fill, self.shape_border,
             self.shape_border_style, self.shape_border_width, self.shape_on_top,
             self.shape_label, self.shape_label_align, self.shape_label_wrap,
@@ -858,6 +925,9 @@ class Inspector(QScrollArea):
 
     def _build_caption_section(self) -> Section:
         sec = Section("图注")
+
+        self.caption_lang = SegmentedControl(["英文期刊 (Fig.)", "中文论文 (图)"])
+        sec.add_full(self.caption_lang)
 
         self.caption_prefix = QLineEdit("Fig. 1.")
         sec.add_field("前缀", self.caption_prefix)
@@ -992,6 +1062,12 @@ class Inspector(QScrollArea):
         self.panel_label_override.setPlaceholderText("可选：手动序号，如 (b)")
         sec.add_field("覆盖序号", self.panel_label_override)
 
+        self.panel_label_pos = QComboBox()
+        self.panel_label_pos.addItem("跟随全局位置", "")
+        for text, value in LABEL_POSITION_OPTIONS:
+            self.panel_label_pos.addItem(text, value)
+        sec.add_field("单图序号位置", self.panel_label_pos)
+
         self.crop_button = make_button("裁剪…", "image")
         self.crop_button.clicked.connect(self._on_crop)
         sec.add_full(self.crop_button)
@@ -1002,7 +1078,8 @@ class Inspector(QScrollArea):
         self.panel_widgets = [
             self.panel_caption, self.panel_break, self.panel_kind,
             self.panel_show_label, self.panel_aspect_locked, self.panel_fit,
-            self.panel_label_override, self.crop_button, self.remove_button,
+            self.panel_label_override, self.panel_label_pos,
+            self.crop_button, self.remove_button,
         ]
         self._set_panel_enabled(False)
         return sec
@@ -1047,14 +1124,17 @@ class Inspector(QScrollArea):
         self.png_btn = make_button("导出 PNG", "download", primary=True)
         self.tiff_btn = make_button("导出 TIFF", "download")
         self.pdf_btn = make_button("导出 PDF", "download")
+        self.svg_btn = make_button("导出 SVG（矢量）", "download")
         self.copy_img_btn = make_button("复制图片到剪贴板", "copy")
         self.png_btn.clicked.connect(lambda: self.exportRequested.emit("png"))
         self.tiff_btn.clicked.connect(lambda: self.exportRequested.emit("tiff"))
         self.pdf_btn.clicked.connect(lambda: self.exportRequested.emit("pdf"))
+        self.svg_btn.clicked.connect(lambda: self.exportRequested.emit("svg"))
         self.copy_img_btn.clicked.connect(lambda: self.exportRequested.emit("copy_image"))
         sec.add_full(self.png_btn)
         sec.add_full(self.tiff_btn)
         sec.add_full(self.pdf_btn)
+        sec.add_full(self.svg_btn)
         sec.add_full(self.copy_img_btn)
         return sec
 
@@ -1096,6 +1176,7 @@ class Inspector(QScrollArea):
         self.grid_cols.setValue(layout.grid_cols)
         self.grid_fit.setCurrentIndex(1 if layout.grid_fit == "cover" else 0)
         self.smart_guides.setChecked(bool(getattr(layout, "smart_guides", True)))
+        self.allow_overlap.setChecked(bool(getattr(layout, "allow_overlap", False)))
         self._update_layout_visibility(mode)
 
         self.label_enabled.setChecked(labels.enabled)
@@ -1104,12 +1185,15 @@ class Inspector(QScrollArea):
         self.label_size.setValue(labels.size_pt)
         self.label_bold.setChecked(labels.bold)
         self.label_italic.setChecked(labels.italic)
-        self.label_position.setCurrentIndex(1 if labels.position == "outside" else 0)
+        self._set_combo(self.label_position, labels.position)
         self.label_color.setColor(labels.color)
         self.offset_x.setValue(labels.offset_x_mm)
         self.offset_y.setValue(labels.offset_y_mm)
         self.label_halo.setChecked(labels.halo)
         self.halo_width.setValue(labels.halo_width_mm)
+        self.label_bg_enabled.setChecked(bool(getattr(labels, "bg_enabled", False)))
+        self.label_bg_color.setColor(getattr(labels, "bg_color", "#FFFFFF"))
+        self.label_bg_color.setEnabled(bool(getattr(labels, "bg_enabled", False)))
 
         self.border_enabled.setChecked(border.enabled)
         self.border_width.setValue(border.width_pt)
@@ -1120,6 +1204,9 @@ class Inspector(QScrollArea):
         self.border_radius.setValue(border.radius_mm)
         self.border_padding.setValue(border.padding_mm)
 
+        is_zh = getattr(caption, "language", "en") == "zh"
+        self.caption_lang.setCurrentIndex(1 if is_zh else 0)
+        self._apply_caption_lang_placeholders(is_zh)
         self.caption_prefix.setText(caption.prefix)
         self.caption_title.setText(caption.title)
         self.caption_separator.setText(caption.separator)
@@ -1142,6 +1229,7 @@ class Inspector(QScrollArea):
         self.grid_cols.valueChanged.connect(self._on_layout)
         self.grid_fit.currentIndexChanged.connect(self._on_layout)
         self.smart_guides.toggled.connect(self._on_layout)
+        self.allow_overlap.toggled.connect(self._on_layout)
 
         self.label_enabled.toggled.connect(self._on_labels)
         self.label_format.currentIndexChanged.connect(self._on_labels)
@@ -1154,6 +1242,8 @@ class Inspector(QScrollArea):
         self.offset_y.valueChanged.connect(self._on_labels)
         self.label_halo.toggled.connect(self._on_labels)
         self.halo_width.valueChanged.connect(self._on_labels)
+        self.label_bg_enabled.toggled.connect(self._on_labels)
+        self.label_bg_color.colorChanged.connect(self._on_labels)
 
         self.border_enabled.toggled.connect(self._on_border)
         self.border_width.valueChanged.connect(self._on_border)
@@ -1164,6 +1254,7 @@ class Inspector(QScrollArea):
         self.border_radius.valueChanged.connect(self._on_border)
         self.border_padding.valueChanged.connect(self._on_border)
 
+        self.caption_lang.currentChanged.connect(self._on_caption_lang)
         self.caption_prefix.textChanged.connect(self._on_caption)
         self.caption_title.textChanged.connect(self._on_caption)
         self.caption_separator.textChanged.connect(self._on_caption)
@@ -1179,6 +1270,7 @@ class Inspector(QScrollArea):
         self.panel_aspect_locked.toggled.connect(self._on_panel_manual)
         self.panel_fit.currentIndexChanged.connect(self._on_panel_manual)
         self.panel_label_override.textChanged.connect(self._on_panel)
+        self.panel_label_pos.currentIndexChanged.connect(self._on_panel_label_pos)
         self.remove_button.clicked.connect(self._on_remove)
 
         self.arrow_select.currentIndexChanged.connect(self._on_arrow_select)
@@ -1223,6 +1315,7 @@ class Inspector(QScrollArea):
         self.shape_rotation.valueChanged.connect(self._on_shape)
         self.shape_opacity.valueChanged.connect(self._on_shape)
         self.shape_flip.toggled.connect(self._on_shape)
+        self.shape_scalebar_ticks.toggled.connect(self._on_shape)
         self.shape_fill_enabled.toggled.connect(self._on_shape)
         self.shape_fill.colorChanged.connect(self._on_shape)
         self.shape_border.colorChanged.connect(self._on_shape)
@@ -1264,6 +1357,7 @@ class Inspector(QScrollArea):
         layout.grid_cols = int(self.grid_cols.value())
         layout.grid_fit = self.grid_fit.currentData() or "contain"
         layout.smart_guides = self.smart_guides.isChecked()
+        layout.allow_overlap = self.allow_overlap.isChecked()
         self._update_layout_visibility(layout.mode)
         self.settingsChanged.emit("layout")
 
@@ -1272,6 +1366,8 @@ class Inspector(QScrollArea):
         self.max_row_box.setVisible(mode in ("auto", "smart"))
         self.vertical_row.setVisible(mode in ("auto", "vertical"))
         self.auto_height_row.setVisible(mode == "auto")
+        self.overlap_row.setVisible(mode == "manual")
+        self.to_manual_btn.setVisible(mode != "manual")
 
     def _on_labels(self, *_args) -> None:
         if self._loading or self.project is None:
@@ -1289,6 +1385,9 @@ class Inspector(QScrollArea):
         labels.offset_y_mm = float(self.offset_y.value())
         labels.halo = self.label_halo.isChecked()
         labels.halo_width_mm = float(self.halo_width.value())
+        labels.bg_enabled = self.label_bg_enabled.isChecked()
+        labels.bg_color = self.label_bg_color.color()
+        self.label_bg_color.setEnabled(labels.bg_enabled)
         self.settingsChanged.emit("labels")
 
     def _on_border(self, *_args) -> None:
@@ -1306,11 +1405,46 @@ class Inspector(QScrollArea):
         border.padding_mm = float(self.border_padding.value())
         self.settingsChanged.emit("border")
 
+    def _apply_caption_lang_placeholders(self, is_zh: bool) -> None:
+        if is_zh:
+            self.caption_title.setPlaceholderText("可选：整图总标题，中文")
+            self.panel_caption.setPlaceholderText("可选：该分图的中文或英文图注，填写后会进入整图图注…")
+        else:
+            self.caption_title.setPlaceholderText("可选：整图标题句，英文")
+            self.panel_caption.setPlaceholderText("可选：该分图的英文图注，填写后会进入整图图注…")
+
+    def _on_caption_lang(self, index: int) -> None:
+        if self._loading or self.project is None:
+            return
+        is_zh = index == 1
+        self.settingsWillChange.emit("caption")
+        cap = self.project.caption
+        cap.language = "zh" if is_zh else "en"
+        self._loading = True
+        if is_zh:
+            if cap.prefix.strip() in ("Fig. 1.", "Figure 1."):
+                cap.prefix = "图 1"
+                self.caption_prefix.setText(cap.prefix)
+            if cap.separator in ("; ", ";"):
+                cap.separator = "；"
+                self.caption_separator.setText(cap.separator)
+        else:
+            if cap.prefix.strip() in ("图 1", "图1", "图 1."):
+                cap.prefix = "Fig. 1."
+                self.caption_prefix.setText(cap.prefix)
+            if cap.separator in ("；", "； "):
+                cap.separator = "; "
+                self.caption_separator.setText(cap.separator)
+        self._apply_caption_lang_placeholders(is_zh)
+        self._loading = False
+        self.settingsChanged.emit("caption")
+
     def _on_caption(self, *_args) -> None:
         if self._loading or self.project is None:
             return
         self.settingsWillChange.emit("caption")
         cap = self.project.caption
+        cap.language = "zh" if self.caption_lang.currentIndex() == 1 else "en"
         cap.prefix = self.caption_prefix.text()
         cap.title = self.caption_title.text()
         cap.separator = self.caption_separator.text()
@@ -1345,6 +1479,13 @@ class Inspector(QScrollArea):
             return
         self.settingsWillChange.emit("panel_labels")
         self.panel.show_label = bool(checked)
+        self.settingsChanged.emit("panel_labels")
+
+    def _on_panel_label_pos(self, *_args) -> None:
+        if self._loading or self.panel is None:
+            return
+        self.settingsWillChange.emit("panel_labels")
+        self.panel.label_position_override = self.panel_label_pos.currentData() or ""
         self.settingsChanged.emit("panel_labels")
 
     def _on_panel_manual(self, *_args) -> None:
@@ -1450,6 +1591,9 @@ class Inspector(QScrollArea):
         self.arrow_dashed.setChecked(arrow.dashed)
         self.arrow_head_size.setValue(arrow.head_size_mm)
         self.arrow_start_head.setChecked(arrow.start_head)
+        self.arrow_reset_wp_btn.setEnabled(
+            arrow.style != "callout" and bool(getattr(arrow, "waypoints", None))
+        )
 
         self.arrow_label.setText(arrow.label)
         self._set_combo(
@@ -1562,6 +1706,10 @@ class Inspector(QScrollArea):
         arrow.label_border_color = self.arrow_label_border_color.color()
         self.settingsChanged.emit("arrows")
 
+    def _on_arrow_reset_waypoints(self) -> None:
+        if self.arrow is not None:
+            self.arrowResetWaypointsRequested.emit(self.arrow.id)
+
     def _on_shape(self, *_args) -> None:
         if self._loading or self.shape is None:
             return
@@ -1573,6 +1721,8 @@ class Inspector(QScrollArea):
         shape.rotation = float(self.shape_rotation.value())
         shape.opacity = max(0.05, min(1.0, float(self.shape_opacity.value()) / 100.0))
         shape.flip_h = self.shape_flip.isChecked()
+        shape.scalebar_ticks = self.shape_scalebar_ticks.isChecked()
+        self.shape_ticks_row.setVisible(shape.kind == "scalebar")
         shape.fill_enabled = self.shape_fill_enabled.isChecked()
         shape.fill_color = self.shape_fill.color()
         shape.border_color = self.shape_border.color()
@@ -1616,6 +1766,8 @@ class Inspector(QScrollArea):
         self.shape_rotation.setValue(shape.rotation)
         self.shape_opacity.setValue(shape.opacity * 100.0)
         self.shape_flip.setChecked(shape.flip_h)
+        self.shape_scalebar_ticks.setChecked(bool(getattr(shape, "scalebar_ticks", True)))
+        self.shape_ticks_row.setVisible(shape.kind == "scalebar")
         self.shape_fill_enabled.setChecked(shape.fill_enabled)
         self.shape_fill.setColor(shape.fill_color)
         self.shape_fill.setEnabled(shape.fill_enabled)
@@ -1666,6 +1818,10 @@ class Inspector(QScrollArea):
         self.shape_hint.setVisible(not enabled)
         for row in getattr(self, "shape_detail_rows", ()):
             row.setVisible(enabled)
+        if hasattr(self, "shape_ticks_row"):
+            self.shape_ticks_row.setVisible(
+                bool(enabled and self.shape is not None and self.shape.kind == "scalebar")
+            )
         for widget in self.shape_widgets:
             widget.setEnabled(enabled)
 
@@ -1698,6 +1854,7 @@ class Inspector(QScrollArea):
             self.panel_fit.setCurrentIndex(0)
             self._update_manual_controls()
             self.panel_label_override.setText("")
+            self.panel_label_pos.setCurrentIndex(0)
             self._set_panel_enabled(False)
         else:
             self.panel_name.setVisible(True)
@@ -1713,6 +1870,10 @@ class Inspector(QScrollArea):
             self.panel_fit.setCurrentIndex(index if index >= 0 else 0)
             self._update_manual_controls()
             self.panel_label_override.setText(panel.label_override)
+            self._set_combo(
+                self.panel_label_pos,
+                getattr(panel, "label_position_override", ""),
+            )
             self._set_panel_enabled(True)
         self._loading = False
         if panel is not None and reveal:
@@ -1781,6 +1942,7 @@ class Inspector(QScrollArea):
         self.png_btn.setEnabled(enabled)
         self.tiff_btn.setEnabled(enabled)
         self.pdf_btn.setEnabled(enabled)
+        self.svg_btn.setEnabled(enabled)
         self.copy_img_btn.setEnabled(enabled)
         self.png_btn.setToolTip("" if enabled else "请先自动组图")
         self.pdf_btn.setToolTip("" if enabled else "请先自动组图")

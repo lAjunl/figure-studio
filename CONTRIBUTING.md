@@ -30,11 +30,11 @@ python main.py
 | `app/layout.py` | 五种布局与内容感知规则 |
 | `app/canvas.py` | 画布、图元、拖拽/缩放/旋转/箭头交互 |
 | `app/arrow_router.py` | 箭头避让路由 |
-| `app/graphic_arrows.py` | 文本框 + 18 种图形形状、多行自动折行文字与图元 |
+| `app/graphic_arrows.py` | 文本框、显微标尺 + 18 种图形形状、多行自动折行文字与图元 |
 | `app/inspector.py` | 右侧三页签设置面板（排版 / 标注 / 导出） |
 | `app/main_window.py` | 主窗口、菜单、工程、撤销与导出流程 |
 | `app/help_dialog.py` | 使用帮助与关于窗口 |
-| `app/exporter.py` | PNG / TIFF / PDF 导出与剪贴板渲染 |
+| `app/exporter.py` | PNG / TIFF / PDF / SVG 导出与剪贴板渲染 |
 | `app/project_io.py` | `.figureproj` 读写、图片归档与孤立素材清理 |
 | `app/theme.py` | 设计 token、QSS、图标与屏幕尺寸辅助 |
 | `app/version.py` | 版本、作者与仓库链接的单一来源 |
@@ -71,6 +71,8 @@ python tests/graphic_arrow_test.py
 python tests/smart_alignment_test.py
 python tests/annotations_120_test.py
 python tests/multi_select_130_test.py
+python tests/refinements_140_test.py
+python tests/advanced_150_test.py
 python tests/help_test.py
 ```
 

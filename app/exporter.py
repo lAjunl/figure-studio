@@ -4,8 +4,9 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt
+from PySide6.QtCore import QMarginsF, QRectF, QSize, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter
+from PySide6.QtSvg import QSvgGenerator
 
 from .canvas import FigureScene
 
@@ -29,14 +30,18 @@ def render_image(scene: FigureScene, rect: QRectF | None = None, dpi: int = 300,
 
     selected = list(scene.selectedItems())
     scene.clearSelection()
-    painter = QPainter(image)
-    painter.setRenderHints(
-        QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
-    )
-    scene.render(painter, QRectF(0, 0, width, height), rect, Qt.IgnoreAspectRatio)
-    painter.end()
-    for item in selected:
-        item.setSelected(True)
+    scene.exporting = True
+    try:
+        painter = QPainter(image)
+        painter.setRenderHints(
+            QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
+        )
+        scene.render(painter, QRectF(0, 0, width, height), rect, Qt.IgnoreAspectRatio)
+        painter.end()
+    finally:
+        scene.exporting = False
+        for item in selected:
+            item.setSelected(True)
     return image
 
 
@@ -53,22 +58,25 @@ def export_pdf(scene: FigureScene, path: str | Path, dpi: int = 300) -> tuple[fl
     rect = scene.content_rect()
     selected = list(scene.selectedItems())
     scene.clearSelection()
+    scene.exporting = True
+    try:
+        writer = QPdfWriter(str(path))
+        writer.setResolution(dpi)
+        writer.setPageSize(QPageSize(QSizeF(rect.width(), rect.height()), QPageSize.Millimeter))
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Millimeter)
+        writer.setTitle("Figure")
 
-    writer = QPdfWriter(str(path))
-    writer.setResolution(dpi)
-    writer.setPageSize(QPageSize(QSizeF(rect.width(), rect.height()), QPageSize.Millimeter))
-    writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Millimeter)
-    writer.setTitle("Figure")
-
-    painter = QPainter(writer)
-    painter.setRenderHints(
-        QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
-    )
-    target = QRectF(0, 0, writer.width(), writer.height())
-    scene.render(painter, target, rect, Qt.IgnoreAspectRatio)
-    painter.end()
-    for item in selected:
-        item.setSelected(True)
+        painter = QPainter(writer)
+        painter.setRenderHints(
+            QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
+        )
+        target = QRectF(0, 0, writer.width(), writer.height())
+        scene.render(painter, target, rect, Qt.IgnoreAspectRatio)
+        painter.end()
+    finally:
+        scene.exporting = False
+        for item in selected:
+            item.setSelected(True)
     return rect.width(), rect.height()
 
 
@@ -84,6 +92,41 @@ def export_tiff(
     if not ok:
         raise IOError(f"无法写入 TIFF：{path}")
     return image.width(), image.height(), rect.width(), rect.height()
+
+
+def export_svg(
+    scene: FigureScene, path: str | Path, transparent: bool = False
+) -> tuple[float, float]:
+    rect = scene.content_rect()
+    selected = list(scene.selectedItems())
+    scene.clearSelection()
+    scene.exporting = True
+    try:
+        dpi = 96
+        width_px = max(1, int(math.ceil(rect.width() / MM_PER_INCH * dpi)))
+        height_px = max(1, int(math.ceil(rect.height() / MM_PER_INCH * dpi)))
+
+        generator = QSvgGenerator()
+        generator.setFileName(str(path))
+        generator.setResolution(dpi)
+        generator.setSize(QSize(width_px, height_px))
+        generator.setViewBox(QRectF(0, 0, width_px, height_px))
+        generator.setTitle("Figure")
+
+        painter = QPainter(generator)
+        painter.setRenderHints(
+            QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
+        )
+        target = QRectF(0, 0, width_px, height_px)
+        if not transparent:
+            painter.fillRect(target, QColor("#FFFFFF"))
+        scene.render(painter, target, rect, Qt.IgnoreAspectRatio)
+        painter.end()
+    finally:
+        scene.exporting = False
+        for item in selected:
+            item.setSelected(True)
+    return rect.width(), rect.height()
 
 
 def export_caption_text(text: str, path: str | Path) -> None:
